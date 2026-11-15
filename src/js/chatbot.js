@@ -21,9 +21,13 @@ import {
 } from './lukas-nlg-engine.mjs';
 import { extractPcmFromBytes } from '../lib/tts-guard.mjs';
 import { cleanTextForSpeech } from '../lib/speech-text.mjs';
+import { createAgentTracker } from '../lib/agent-analytics.mjs';
 
 ;(function chatbotIIFE() {
   'use strict';
+
+  var chatbotAnalytics = createAgentTracker();
+  var chatbotTrack = chatbotAnalytics.track;
 
   var lukasEngine = null;
   function chatbotGetLukasEngine() {
@@ -1720,6 +1724,9 @@ import { cleanTextForSpeech } from '../lib/speech-text.mjs';
       method: 'POST',
       body: params.toString(),
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+    }).then(function(response) {
+      if (response.ok) chatbotTrack('lead_sent', fields && fields.type);
+      return response;
     }).catch(function(err) {
       console.warn('Agent form action failed:', err);
     });
@@ -2475,6 +2482,7 @@ import { cleanTextForSpeech } from '../lib/speech-text.mjs';
     if (chatbotTourActive) return;
     chatbotTourActive = true;
     chatbotTourAborted = false;
+    chatbotTrack('tour_started');
     chatbotTourEnsureStyle();
     chatbotTourClosePicker();
     try { chatbotWarmPlaybackContext(); chatbotPrewarmTts(); } catch (e) {}
@@ -2780,6 +2788,10 @@ import { cleanTextForSpeech } from '../lib/speech-text.mjs';
       .catch(function(err) {
         chatbotState.isProcessing = false;
 
+        chatbotTrack('chat_error', err && err.limitReached
+          ? 'limit_reached'
+          : (navigator.onLine === false ? 'failed_offline' : 'failed_online'));
+
         if (err && err.limitReached) {
           var limitData = err.limitData || {};
           var fb = limitData.fallback || {};
@@ -2813,6 +2825,8 @@ import { cleanTextForSpeech } from '../lib/speech-text.mjs';
     if (!text || !text.trim()) return;
     if (chatbotState.isProcessing) return;
     text = text.trim();
+
+    chatbotAnalytics.message(text);
 
     if (chatbotDOM.heroInput) chatbotDOM.heroInput.value = '';
     if (chatbotDOM.chatInput) chatbotDOM.chatInput.value = '';

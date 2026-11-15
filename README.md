@@ -59,6 +59,14 @@ Konfigurace je v [netlify.toml](./netlify.toml).
 - Hlas: Nativni Web Speech API v prohlizeci (STT) a Google Gemini 3.8 Flash Lite TTS (Sulafat) pres Netlify funkci, jen na zadost navstevnika. Microsoft Azure byl kompletne vyrazen.
 - Kompletni seznam poskytovatelu a dat: `docs/compliance/PROCESSOR_REGISTER.md`.
 
+## Týdenní analytika agenta
+
+Od 15. 11. 2026 widget posílá na `/api/track` pouze typ události, kód tématu z pevného seznamu a známou veřejnou stránku. Do statistiky se neukládají texty dotazů ani odpovědí, kontakty, IP nebo identifikátory návštěvníků. Netlify Blobs drží události v úložišti `agent-analytics`; funkce `agent-weekly-digest` připravuje pondělní číselný e-mail.
+
+Počítají se konverzace, zprávy, témata, prohlídky, chyby a úspěšně odeslané formuláře přes agenta. Nejde o počet unikátních lidí ani o potvrzené zakázky. Přehled běží v pondělí v 05:00 UTC (6:00/7:00 Praha), za sedm dokončených UTC dnů.
+
+Konfigurace, omezení, retence a ověření: [docs/AGENT-ANALYTICS.md](docs/AGENT-ANALYTICS.md).
+
 ## AI a voice konfigurace
 
 Environment variables se nastavuji jen v Netlify (nikdy do repozitare). Nazvy, ktere kod cte, najdes prikazem `grep -rhoE "process\.env\.[A-Z_]+" netlify/functions | sort -u` — hodnoty z dashboardu nevypisuj.
