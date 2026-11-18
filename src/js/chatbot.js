@@ -21,12 +21,12 @@ import {
 } from './lukas-nlg-engine.mjs';
 import { extractPcmFromBytes } from '../lib/tts-guard.mjs';
 import { cleanTextForSpeech } from '../lib/speech-text.mjs';
-import { createAgentTracker } from '../lib/agent-analytics.mjs';
+import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analytics.mjs';
 
 ;(function chatbotIIFE() {
   'use strict';
 
-  var chatbotAnalytics = createAgentTracker();
+  var chatbotAnalytics = createAgentTracker({ endpoint: OWN_ANALYTICS_ENDPOINT });
   var chatbotTrack = chatbotAnalytics.track;
 
   var lukasEngine = null;

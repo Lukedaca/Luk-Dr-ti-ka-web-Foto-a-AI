@@ -69,68 +69,21 @@ test('track endpoint validuje vstup, původ a limit; do úložiště předá jen
   assert.equal((await handler(request({ type: 'user_message' }, { 'x-forwarded-for': '203.0.113.2' }))).status, 429);
 });
 
-test('výpadek dat zastaví digest a selhání e-mailu se nehlásí jako úspěch', async () => {
-  const result = await build({
-    stdin: {
-      contents: `export { default, config } from './netlify/functions/agent-weekly-digest.mjs';
-        export { state } from '@netlify/blobs';`,
-      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
-    },
-    bundle: true, platform: 'node', format: 'esm', write: false,
-    plugins: [{ name: 'local-digest-test', setup(builder) {
-      builder.onResolve({ filter: /^@netlify\/blobs$/ }, () => ({ path: 'sdk', namespace: 'test' }));
-      builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ contents: `
-        export const state = { offline: false, sent: true, calls: 0 };
-        export function getStore() { return {
-          async list() { if (state.offline) throw new Error('offline'); return { blobs: [] }; }
-        }; }`, loader: 'js' }));
-      builder.onLoad({ filter: /alert-sender\.mjs$/ }, () => ({ contents: `
-        import { state } from '@netlify/blobs';
-        export async function sendEmail(subject, html) {
-          state.calls++; state.html = html; return { sent: state.sent };
-        }`, loader: 'js' }));
-    } }],
+test('statistiky osobního agenta jdou na vlastní server a starý digest se neplánuje', async () => {
+  const { createAgentTracker, OWN_ANALYTICS_ENDPOINT } = await import('../src/lib/agent-analytics.mjs');
+  const { default: digest, config } = await import('../netlify/functions/agent-weekly-digest.mjs');
+  const calls = [];
+  const tracker = createAgentTracker({
+    endpoint: OWN_ANALYTICS_ENDPOINT,
+    getPage: () => '/galerie/sigma-vs-sparta/',
+    fetch: (url, init) => { calls.push([url, JSON.parse(init.body)]); },
   });
-  const { default: digest, config, state } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
-  assert.equal(config.schedule, '0 5 * * 1');
-  assert.equal((await digest()).status, 200);
-  assert.match(state.html, /UTC/);
-  state.sent = false;
-  const failure = await digest();
-  assert.equal(failure.status, 503);
-  assert.equal((await failure.json()).ok, false);
-  state.offline = true;
-  await assert.rejects(digest, /offline/);
-  assert.equal(state.calls, 2, 'při chybě čtení se e-mail vůbec neodesílá');
-
-  // Produkční cesta přes Resend, včetně izolace příjemce od ostatních integrací.
-  const originalFetch = globalThis.fetch;
-  const keys = ['AGENT_DIGEST_RESEND_API_KEY', 'AGENT_DIGEST_TO', 'AGENT_DIGEST_FROM'];
-  const previousEnv = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-  try {
-    process.env.AGENT_DIGEST_RESEND_API_KEY = 'local-test-only';
-    process.env.AGENT_DIGEST_TO = 'owner@example.invalid';
-    process.env.AGENT_DIGEST_FROM = 'Agent <agent@example.invalid>';
-    state.offline = false;
-    globalThis.fetch = async (url, init) => {
-      assert.equal(url, 'https://api.resend.com/emails');
-      const payload = JSON.parse(init.body);
-      assert.deepEqual(payload.to, ['owner@example.invalid']);
-      assert.equal(payload.from, 'Agent <agent@example.invalid>');
-      assert.match(payload.html, /UTC/);
-      return { ok: true };
-    };
-    assert.equal((await digest()).status, 200);
-    assert.equal(state.calls, 2, 'Resend nezapíná SMTP upozornění');
-    globalThis.fetch = async () => ({ ok: false });
-    assert.equal((await digest()).status, 503);
-    delete process.env.AGENT_DIGEST_TO;
-    globalThis.fetch = async () => { assert.fail('bez příjemce nesmí odejít požadavek'); };
-    assert.equal((await digest()).status, 503);
-  } finally {
-    globalThis.fetch = originalFetch;
-    for (const [key, value] of Object.entries(previousEnv)) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
-  }
+  tracker.message('Kolik stojí focení? visitor@example.invalid');
+  assert.deepEqual(calls, [
+    [OWN_ANALYTICS_ENDPOINT, { type: 'conversation_started' }],
+    [OWN_ANALYTICS_ENDPOINT, { type: 'user_message' }],
+    [OWN_ANALYTICS_ENDPOINT, { type: 'question_topic', name: 'ceny' }],
+  ]);
+  assert.equal(config.schedule, undefined);
+  assert.equal((await digest()).status, 410);
 });

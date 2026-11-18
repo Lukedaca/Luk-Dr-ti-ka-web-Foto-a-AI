@@ -65,6 +65,7 @@ const PUBLIC_PAGES = new Set([
   ].map((slug) => `/galerie/${slug}/`),
 ]);
 const TOP_PAGES = 8;
+export const OWN_ANALYTICS_ENDPOINT = 'https://delivery.framemind.cz/v1/events/personal-web/personal';
 
 function normalize(value) {
   return String(value || '')
@@ -90,6 +91,7 @@ export function classifyQuestionTopic(value) {
 export function createAgentTracker({
   fetch: send = globalThis.fetch,
   getPage = () => globalThis.location?.pathname || '/',
+  endpoint = '/api/track',
 } = {}) {
   let started = false;
   function track(type, name) {
@@ -97,12 +99,15 @@ export function createAgentTracker({
       if (typeof send !== 'function') return;
       const event = buildAnalyticsEvent({ type, name, page: getPage() });
       if (!event) return;
-      const { when, ...payload } = event;
-      void Promise.resolve(send('/api/track', {
+      const { when, page, ...metric } = event;
+      const payload = endpoint === OWN_ANALYTICS_ENDPOINT ? metric : { ...metric, page };
+      void Promise.resolve(send(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
         keepalive: true,
       })).catch(() => {});
     } catch { /* měření nesmí přerušit konverzaci */ }
