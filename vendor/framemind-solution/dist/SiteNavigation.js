@@ -1,3 +1,4 @@
+import { isUnsafeAutonomousClick } from './ClickSafety.js';
 const MAX_TARGET_LENGTH = 320;
 function isHostMatchingApex(hostname, apex) {
     const host = hostname.toLowerCase().replace(/\.$/, '');
@@ -376,6 +377,8 @@ export function collectDomInteractiveTargets(rootDoc, options) {
         // 4. Explicit agent action buttons
         const buttons = Array.from(doc.querySelectorAll('[data-fm-action], button[id]'));
         for (const btn of buttons) {
+            if (isUnsafeAutonomousClick(btn))
+                continue;
             const id = (((_l = btn.getAttribute) === null || _l === void 0 ? void 0 : _l.call(btn, 'id')) || btn.id || '').trim();
             const fmAction = (((_m = btn.getAttribute) === null || _m === void 0 ? void 0 : _m.call(btn, 'data-fm-action')) || '').trim();
             const label = (btn.textContent || ((_o = btn.getAttribute) === null || _o === void 0 ? void 0 : _o.call(btn, 'aria-label')) || fmAction || id).trim();

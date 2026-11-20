@@ -32,6 +32,8 @@ export * from './AgentProfile.js';
 export * from './profiles/index.js';
 export * from './SafetyShield.js';
 export * from './LeadStream.js';
+export * from './ConfirmedLead.js';
+export * from './AgentMetrics.js';
 export * from './PrivacyLearningSink.js';
 export * from './DiscourseContext.js';
 export * from './InPageActionDispatcher.js';

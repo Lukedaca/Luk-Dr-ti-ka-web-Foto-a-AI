@@ -1,4 +1,5 @@
 import type { InteractiveTarget, ResolvedAction, SiteLink, SiteMenu } from './types.js';
+import { isUnsafeAutonomousClick } from './ClickSafety.js';
 
 const MAX_TARGET_LENGTH = 320;
 
@@ -406,6 +407,7 @@ export function collectDomInteractiveTargets(
     // 4. Explicit agent action buttons
     const buttons = Array.from(doc.querySelectorAll('[data-fm-action], button[id]')) as any[];
     for (const btn of buttons) {
+      if (isUnsafeAutonomousClick(btn)) continue;
       const id = (btn.getAttribute?.('id') || btn.id || '').trim();
       const fmAction = (btn.getAttribute?.('data-fm-action') || '').trim();
       const label = (btn.textContent || btn.getAttribute?.('aria-label') || fmAction || id).trim();

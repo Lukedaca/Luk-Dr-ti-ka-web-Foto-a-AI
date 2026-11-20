@@ -73,7 +73,9 @@ export class LeadStream {
         }
         const record = this.createRecord(extracted);
         // Stream 1: Dispatch to authorized recipient
-        await this.dispatcher.dispatch(record);
+        const result = await this.dispatcher.dispatch(record);
+        if (!result.success)
+            return { handled: false };
         // Stream 2: Anonymized learning signal
         if (this.learningSink) {
             const safeEvent = LeadStream.toSafeLearningEvent(record);

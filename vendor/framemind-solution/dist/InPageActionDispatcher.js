@@ -1,3 +1,4 @@
+import { isUnsafeAutonomousClick } from './ClickSafety.js';
 const CIRCLED_NUMERALS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
 const DEICTIC_SKIP_SELECTOR = '[data-chat-panel], [data-fm-ui], [data-fm-agent-ui], [data-fm-callout], [data-private], [data-sensitive], script, style, template, noscript';
 const DEICTIC_STOP_WORDS = new Set(('a aby ale ani aspon az bez bude budou by bychom byla byli bylo byly co coz ' +
@@ -334,6 +335,9 @@ export class InPageActionDispatcher {
     clickElement(target, options = {}, scope) {
         const elem = this.findTargetElement(target, scope);
         if (!elem)
+            return false;
+        // Odeslání, souhlas, platba, mazání, přihlášení: nikdy za návštěvníka (ClickSafety).
+        if (isUnsafeAutonomousClick(elem))
             return false;
         if (options.autoUnfold !== false) {
             this.unfoldAncestors(elem, scope);

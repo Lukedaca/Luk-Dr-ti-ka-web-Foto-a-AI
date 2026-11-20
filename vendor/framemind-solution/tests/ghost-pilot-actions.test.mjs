@@ -264,7 +264,8 @@ test('GhostPilot 2.0: fillField sets input value, dispatches input/change events
   dispatcher.cleanup(scope);
 });
 
-test('GhostPilot 2.0: runActionChain executes sequence and stops immediately on user interrupt outside agent UI', async () => {
+test('GhostPilot 2.0: runActionChain executes sequence and stops immediately on user interrupt outside agent UI', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { scope, makeElement, mockWindow } = createMockDom();
   const dispatcher = new InPageActionDispatcher();
 
@@ -291,7 +292,8 @@ test('GhostPilot 2.0: runActionChain executes sequence and stops immediately on 
     },
   );
 
-  await new Promise((r) => setTimeout(r, 25));
+  t.mock.timers.tick(0);
+  t.mock.timers.tick(25);
   assert.deepEqual(executed, ['s1']);
   assert.deepEqual(pointed, ['s1']);
 
@@ -303,7 +305,7 @@ test('GhostPilot 2.0: runActionChain executes sequence and stops immediately on 
   mockWindow.emit('wheel', sec);
   assert.equal(interrupted, true);
 
-  await new Promise((r) => setTimeout(r, 50));
+  t.mock.timers.tick(50);
   assert.deepEqual(executed, ['s1']);
   assert.equal(card.clicked, 0);
 

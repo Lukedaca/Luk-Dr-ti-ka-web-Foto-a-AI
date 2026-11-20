@@ -1,6 +1,8 @@
-# FrameMind Solution 2.8.0
+# FrameMind Solution 3.0.0
 
 FrameMind Solution is a provider-independent orchestration, knowledge and privacy layer. It is not a foundation model or LLM.
+
+Version 3.0.0 introduces shared contracts for confirmed leads and aggregate agent metrics, with a self-hosted delivery service in `services/delivery`. Viktorka sends confirmed club contacts and its weekly digest through Stalwart. FrameMind.cz uses the service for confirmed enquiries and analytics. Lukáš AI uses it for weekly statistics and handles contact submissions through Netlify Forms. [Production delivery and verification](docs/OWN-DELIVERY-CHECKPOINT-20261115.md)
 
 Version 2.8.0 introduces Deictic Visual Grounding, Causal DOM Unfolding, and Minimum-Jerk Homing Kinematics in `InPageActionDispatcher`:
 - **Three-Tier Deictic Sub-Node Highlighting (`buildDeicticTextMap`, `findDeicticTextMatch`, `highlightTextRange`, `groundEvidenceInDom`)**: Maps Czech diacritic-folded text back to exact DOM `Text` node offsets, applying simultaneous Tier 1 `CSS.highlights` (`::highlight(framemind-source)`), Tier 2 sub-element focus (`fm-deictic-subelement`), and Tier 3 container pulse (`fm-highlight-pulse`).

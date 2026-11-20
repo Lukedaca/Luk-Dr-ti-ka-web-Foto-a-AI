@@ -1,6 +1,7 @@
 // DataPolicy endpoint for Lukáš Drštička personal portfolio.
 // Returns active tenant policy, visitor memory policy and compliance details.
 
+import corePackage from "../../vendor/framemind-solution/package.json" with { type: "json" };
 import {
   createPersonalPortfolioTenantPolicy,
   createPersonalPortfolioProviderRegister,
@@ -22,6 +23,7 @@ export default async (req) => {
 
   return new Response(
     JSON.stringify({
+      coreVersion: corePackage.version,
       tenantId: tenant.tenantId,
       domain: tenant.domain,
       processingMode: tenant.processingMode,

@@ -1,4 +1,5 @@
 import type { ResolvedAction } from './types.js';
+import { isUnsafeAutonomousClick } from './ClickSafety.js';
 
 export interface HighlightOptions {
   pulseClass?: string;
@@ -539,6 +540,8 @@ export class InPageActionDispatcher {
   ): boolean {
     const elem = this.findTargetElement(target, scope) as HTMLElement | null;
     if (!elem) return false;
+    // Odeslání, souhlas, platba, mazání, přihlášení: nikdy za návštěvníka (ClickSafety).
+    if (isUnsafeAutonomousClick(elem)) return false;
 
     if (options.autoUnfold !== false) {
       this.unfoldAncestors(elem, scope);
