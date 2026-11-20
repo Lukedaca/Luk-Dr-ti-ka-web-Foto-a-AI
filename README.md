@@ -61,7 +61,7 @@ Konfigurace je v [netlify.toml](./netlify.toml).
 
 ## Týdenní analytika agenta
 
-Od 15. 11. 2026 widget posílá na `/api/track` pouze typ události, kód tématu z pevného seznamu a známou veřejnou stránku. Do statistiky se neukládají texty dotazů ani odpovědí, kontakty, IP nebo identifikátory návštěvníků. Netlify Blobs drží události v úložišti `agent-analytics`; funkce `agent-weekly-digest` připravuje pondělní číselný e-mail.
+Widget posílá provozní kódy přímo vlastnímu příjmu FrameMind. Server uchovává denní součty 90 dní a týdenní e-mail doručí do oddělené vlastní schránky správce. Kontaktní formuláře dále zpracovává Netlify Forms.
 
 Počítají se konverzace, zprávy, témata, prohlídky, chyby a úspěšně odeslané formuláře přes agenta. Nejde o počet unikátních lidí ani o potvrzené zakázky. Přehled běží v pondělí v 05:00 UTC (6:00/7:00 Praha), za sedm dokončených UTC dnů.
 
