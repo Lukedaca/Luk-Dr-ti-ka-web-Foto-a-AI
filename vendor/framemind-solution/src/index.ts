@@ -47,3 +47,5 @@ export * from './DecisionTrace.js';
 export * from './TurnTakingController.js';
 export * from './CzechConversationEngine.js';
 export * from './MultilingualBridge.js';
+export * from './BrowserWebGpuSemanticAdapter.js';
+export * from './LiveKitRealtimeVoiceAdapter.js';
