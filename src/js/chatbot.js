@@ -1234,6 +1234,32 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     }
 
     return {
+      attachTrace: function(trace) {
+        if (!trace) return;
+        function renderTrace(bubbleEl) {
+          if (!bubbleEl || !bubbleEl.parentNode) return;
+          var details = document.createElement('details');
+          details.style.cssText = 'margin-top:6px;font-size:10px;opacity:0.8;font-family:monospace;';
+          var summary = document.createElement('summary');
+          summary.style.cssText = 'cursor:pointer;user-select:none;';
+          summary.textContent = (typeof currentLang !== 'undefined' && currentLang === 'en') ? 'How agent decided' : 'Jak agent rozhodl';
+          var body = document.createElement('div');
+          body.style.cssText = 'margin-top:4px;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:rgba(0,0,0,0.22);line-height:1.4;';
+          var lines = [
+            String(trace.resolutionPath || 'local') + ' \u00b7 ' + String(trace.latencyMs != null ? trace.latencyMs : 0) + ' ms',
+            ((typeof currentLang !== 'undefined' && currentLang === 'en') ? 'Cloud tokens: ' : 'Cloud tokeny: ') + String(trace.cloudTokensUsed != null ? trace.cloudTokensUsed : 0) + ' \u00b7 PII: 0'
+          ];
+          if (trace.source && trace.source.contentHash) {
+            lines.push('SHA-256: ' + String(trace.source.contentHash).slice(0, 12));
+          }
+          body.textContent = lines.join(' | ');
+          details.appendChild(summary);
+          details.appendChild(body);
+          bubbleEl.parentNode.insertBefore(details, bubbleEl.nextSibling);
+        }
+        renderTrace(heroBubble);
+        renderTrace(widgetBubble);
+      },
       append: function(text) {
         if (firstAppend) { clearPending(); firstAppend = false; }
         if (!text) return;
@@ -1834,15 +1860,19 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     },
     click_element: function(args) {
       actionDispatcher.clickElement(args.selector || args.target || args.id || '');
+      chatbotSyncUndoBanner();
     },
     switch_tab: function(args) {
       actionDispatcher.clickElement(args.selector || args.target || args.id || '');
+      chatbotSyncUndoBanner();
     },
     open_accordion: function(args) {
       actionDispatcher.clickElement(args.selector || args.target || args.id || '');
+      chatbotSyncUndoBanner();
     },
     fill_field: function(args) {
       actionDispatcher.fillField(args.selector || args.target || args.id || '', args.value || '');
+      chatbotSyncUndoBanner();
     },
     highlight_range: function(args) {
       actionDispatcher.highlightTextRange(args.query || args.text || args.target || '');
@@ -2708,9 +2738,34 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     }
   }
 
-  function chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, customSuggestions) {
+  function chatbotSyncUndoBanner() {
+    if (typeof document === 'undefined') return;
+    var existing = document.getElementById('chatbot-undo-action-btn');
+    var canUndo = actionDispatcher && typeof actionDispatcher.canUndo === 'function' && actionDispatcher.canUndo();
+    if (!canUndo) {
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      return;
+    }
+    if (!existing) {
+      existing = document.createElement('button');
+      existing.id = 'chatbot-undo-action-btn';
+      existing.type = 'button';
+      existing.style.cssText = 'position:fixed;bottom:18px;left:18px;z-index:9999;padding:8px 14px;border-radius:999px;border:1px solid rgba(56,189,248,0.45);background:rgba(15,23,42,0.92);color:#e2e8f0;font-size:12px;font-family:monospace;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(0,0,0,0.35);';
+      existing.addEventListener('click', function() {
+        actionDispatcher.undoLastAction();
+        chatbotSyncUndoBanner();
+      });
+      document.body.appendChild(existing);
+    }
+    existing.textContent = (typeof currentLang !== 'undefined' && currentLang === 'en') ? 'Undo last action' : 'Vr\u00e1tit posledn\u00ed akci';
+  }
+
+  function chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, customSuggestions, decisionTrace) {
     var bubbles = chatbotCreateStreamingBubbles();
-    if (bubbles) bubbles.replace(replyText);
+    if (bubbles) {
+      bubbles.replace(replyText);
+      if (decisionTrace && typeof bubbles.attachTrace === 'function') bubbles.attachTrace(decisionTrace);
+    }
 
     chatbotState.messages.push({ role: 'assistant', content: replyText });
     chatbotState.isProcessing = false;
@@ -2917,14 +2972,14 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
           replyActions = [{ tool: 'navigate', args: { path: matchedLink.path, label: matchedLink.label } }];
         }
 
-        chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, typeof replySuggestions !== 'undefined' ? replySuggestions : undefined);
+        chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, typeof replySuggestions !== 'undefined' ? replySuggestions : undefined, localResult && localResult.reason === 'known' ? localResult.decisionTrace : null);
         return;
       }
 
       if (explicitNav && matchedLink) {
         var replyText = 'Otevírám ' + matchedLink.label + '.';
         var replyActions = [{ tool: 'navigate', args: { path: matchedLink.path, label: matchedLink.label } }];
-        chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, typeof replySuggestions !== 'undefined' ? replySuggestions : undefined);
+        chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, typeof replySuggestions !== 'undefined' ? replySuggestions : undefined, localResult && localResult.reason === 'known' ? localResult.decisionTrace : null);
         return;
       }
 
