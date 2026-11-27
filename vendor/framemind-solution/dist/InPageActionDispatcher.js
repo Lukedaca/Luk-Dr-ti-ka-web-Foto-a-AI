@@ -1,4 +1,5 @@
 import { isUnsafeAutonomousClick } from './ClickSafety.js';
+import { ActionTransactionLog, querySelectorDeep, setFormFieldValueSafe, verifyDomActionOutcome, } from './ActionTransactionLog.js';
 const CIRCLED_NUMERALS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
 const DEICTIC_SKIP_SELECTOR = '[data-chat-panel], [data-fm-ui], [data-fm-agent-ui], [data-fm-callout], [data-private], [data-sensitive], script, style, template, noscript';
 const DEICTIC_STOP_WORDS = new Set(('a aby ale ani aspon az bez bude budou by bychom byla byli bylo byly co coz ' +
@@ -126,6 +127,7 @@ export class InterruptWatcher {
 }
 export class InPageActionDispatcher {
     constructor() {
+        this.transactions = new ActionTransactionLog();
         this.activeTimers = new Map();
         this.chainTimers = new Set();
         this.homingTimers = new Set();
@@ -166,6 +168,7 @@ export class InPageActionDispatcher {
         return null;
     }
     findTargetElement(target, scope) {
+        var _a;
         if (typeof target !== 'string')
             return target;
         const doc = this.getDocument(scope);
@@ -182,7 +185,7 @@ export class InPageActionDispatcher {
         if (!SAFE_SELECTOR_REGEX.test(trimmed))
             return null;
         try {
-            return doc.querySelector(trimmed);
+            return (_a = doc.querySelector(trimmed)) !== null && _a !== void 0 ? _a : querySelectorDeep(doc, trimmed);
         }
         catch {
             return null;
@@ -339,16 +342,18 @@ export class InPageActionDispatcher {
         // Odeslání, souhlas, platba, mazání, přihlášení: nikdy za návštěvníka (ClickSafety).
         if (isUnsafeAutonomousClick(elem))
             return false;
+        const tagName = (elem.tagName || '').toUpperCase();
+        const detailsParent = tagName === 'DETAILS'
+            ? elem
+            : (typeof elem.closest === 'function' ? elem.closest('details') : null);
+        const prevOpen = detailsParent ? Boolean(detailsParent.open) : undefined;
+        const prevExpanded = typeof elem.getAttribute === 'function' ? elem.getAttribute('aria-expanded') : null;
         if (options.autoUnfold !== false) {
             this.unfoldAncestors(elem, scope);
         }
         if (options.scroll !== false && typeof elem.scrollIntoView === 'function') {
             elem.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
-        const tagName = (elem.tagName || '').toUpperCase();
-        const detailsParent = tagName === 'DETAILS'
-            ? elem
-            : (typeof elem.closest === 'function' ? elem.closest('details') : null);
         if (detailsParent) {
             detailsParent.open = true;
         }
@@ -358,6 +363,23 @@ export class InPageActionDispatcher {
         else {
             this.dispatchCustomEvent('click', {}, elem, scope);
         }
+        const verification = verifyDomActionOutcome(detailsParent ? 'open_accordion' : 'click_element', elem);
+        this.transactions.record({
+            tool: detailsParent ? 'open_accordion' : 'click_element',
+            verified: verification.verified,
+            reason: verification.reason,
+            undo: () => {
+                if (detailsParent && typeof prevOpen === 'boolean') {
+                    detailsParent.open = prevOpen;
+                    return true;
+                }
+                if (prevExpanded !== null && typeof elem.setAttribute === 'function') {
+                    elem.setAttribute('aria-expanded', prevExpanded);
+                    return true;
+                }
+                return false;
+            },
+        });
         if (options.highlight !== false) {
             const hlOpts = { scroll: false, autoUnfold: false };
             if (options.pulseClass !== undefined)
@@ -380,16 +402,18 @@ export class InPageActionDispatcher {
         if (options.scroll !== false && typeof elem.scrollIntoView === 'function') {
             elem.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
-        try {
-            if (typeof elem.focus === 'function')
-                elem.focus();
-            elem.value = value;
-            this.dispatchCustomEvent('input', { value }, elem, scope);
-            this.dispatchCustomEvent('change', { value }, elem, scope);
-        }
-        catch {
+        const previousValue = typeof elem.value === 'string' ? elem.value : '';
+        const writeResult = setFormFieldValueSafe(elem, value, scope);
+        if (!writeResult.verified) {
             return false;
         }
+        const verification = verifyDomActionOutcome('fill_field', elem, { value });
+        this.transactions.record({
+            tool: 'fill_field',
+            verified: verification.verified,
+            reason: verification.reason,
+            undo: () => setFormFieldValueSafe(elem, previousValue, scope).verified,
+        });
         if (options.highlight !== false) {
             const hlOpts = { scroll: false, autoUnfold: false };
             if (options.pulseClass !== undefined)
@@ -1245,6 +1269,18 @@ export class InPageActionDispatcher {
             catch { }
             return null;
         }
+    }
+    undoLastAction() {
+        return this.transactions.rollbackLast();
+    }
+    undoAllActions() {
+        return this.transactions.rollbackAll();
+    }
+    canUndo() {
+        return this.transactions.canUndo();
+    }
+    getActionHistory() {
+        return this.transactions.getHistory();
     }
     cleanup(scope) {
         this.cancelActionChain(scope);

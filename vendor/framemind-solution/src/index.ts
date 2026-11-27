@@ -39,3 +39,8 @@ export * from './DiscourseContext.js';
 export * from './InPageActionDispatcher.js';
 export * from './PendingActionCoordinator.js';
 export * from './ConversationalCadence.js';
+export * from './WebMcpBridge.js';
+export * from './RealtimeVoiceAdapter.js';
+export * from './ActionTransactionLog.js';
+export * from './GoalWorkflowEngine.js';
+export * from './DecisionTrace.js';

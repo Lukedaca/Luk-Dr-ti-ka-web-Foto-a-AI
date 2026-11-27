@@ -1,4 +1,5 @@
 import type { ResolvedAction } from './types.js';
+import { ActionTransactionLog, type ActionTransactionRecord } from './ActionTransactionLog.js';
 export interface HighlightOptions {
     pulseClass?: string;
     durationMs?: number;
@@ -195,6 +196,7 @@ export declare class InterruptWatcher {
     isArmed(): boolean;
 }
 export declare class InPageActionDispatcher {
+    readonly transactions: ActionTransactionLog;
     private activeTimers;
     private chainTimers;
     private homingTimers;
@@ -242,6 +244,16 @@ export declare class InPageActionDispatcher {
         createdAt?: number;
     }, scope?: Record<string, any>): boolean;
     consumeCrossPageAction(currentPathname?: string, scope?: Record<string, any>, now?: number): CrossPageActionPayload | null;
+    undoLastAction(): {
+        undone: boolean;
+        entry?: ActionTransactionRecord;
+    };
+    undoAllActions(): {
+        count: number;
+        failed: number;
+    };
+    canUndo(): boolean;
+    getActionHistory(): ActionTransactionRecord[];
     cleanup(scope?: Record<string, any>): void;
 }
 //# sourceMappingURL=InPageActionDispatcher.d.ts.map

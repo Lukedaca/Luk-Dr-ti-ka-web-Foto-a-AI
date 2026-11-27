@@ -1,6 +1,12 @@
-# FrameMind Solution 3.1.0
+# FrameMind Solution 3.5.0
 
 FrameMind Solution is a provider-independent orchestration, knowledge and privacy layer. It is not a foundation model or LLM.
+
+Version 3.5.0 introduces GhostPilot 3.0 reversible transactions, deterministic multi-step goal workflows, and audit-ready decision traces:
+- **GhostPilot 3.0 (`ActionTransactionLog`, `setFormFieldValueSafe`, `verifyDomActionOutcome`, `querySelectorDeep`)**: Post-action DOM verification after clicks, accordions, and field writes; native prototype value setters for React/Vue/Next controlled inputs; bounded PII-free transaction stack with `undoLastAction()` / `undoAllActions()`; and open Shadow DOM traversal.
+- **Deterministic Multi-Step Goal Planner (`GoalWorkflowEngine`)**: Local zero-token constraint extraction (budget, category, required/excluded features), structured workflow steps, explainable exclusion reasons, and live `reviseConstraint()` recalculation with exact `added`/`removed` deltas.
+- **Enterprise Decision Trace (`DecisionTrace`)**: Every `FrameMindResponse` carries a PII-free `decisionTrace` with resolution path (`local-deterministic`, `ngram-semantic`, `safety-shield`, `managed-provider`, `deferred`), measured `latencyMs`, `cloudTokensUsed`, and verified source SHA-256 hash.
+- **Progressive WebMCP & Realtime Voice Contracts (`WebMcpBridge`, `RealtimeVoiceSessionGuard`)**: Optional WebMCP tool discovery/registration and fail-closed `DataPolicy` gating for full-duplex WebRTC/WebSocket voice adapters with barge-in cancellation.
 
 Version 3.1.0 extends `AgentMetrics` with bounded, PII-free ROI metrics (`answer_source`: `local`/`llm`/`fallback`, and `dom_action`: executed UI action codes) so deployments can measure local zero-token resolution share and page-control engagement without storing visitor text.
 

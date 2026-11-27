@@ -1,5 +1,12 @@
 import type { ResolvedAction } from './types.js';
 import { isUnsafeAutonomousClick } from './ClickSafety.js';
+import {
+  ActionTransactionLog,
+  querySelectorDeep,
+  setFormFieldValueSafe,
+  verifyDomActionOutcome,
+  type ActionTransactionRecord,
+} from './ActionTransactionLog.js';
 
 export interface HighlightOptions {
   pulseClass?: string;
@@ -318,6 +325,7 @@ export class InterruptWatcher {
 }
 
 export class InPageActionDispatcher {
+  readonly transactions = new ActionTransactionLog();
   private activeTimers = new Map<Element, any>();
   private chainTimers = new Set<any>();
   private homingTimers = new Set<any>();
@@ -365,7 +373,7 @@ export class InPageActionDispatcher {
     if (!SAFE_SELECTOR_REGEX.test(trimmed)) return null;
 
     try {
-      return doc.querySelector(trimmed);
+      return doc.querySelector(trimmed) ?? querySelectorDeep(doc, trimmed);
     } catch {
       return null;
     }
@@ -543,6 +551,13 @@ export class InPageActionDispatcher {
     // Odeslání, souhlas, platba, mazání, přihlášení: nikdy za návštěvníka (ClickSafety).
     if (isUnsafeAutonomousClick(elem)) return false;
 
+    const tagName = (elem.tagName || '').toUpperCase();
+    const detailsParent = tagName === 'DETAILS'
+      ? (elem as HTMLDetailsElement)
+      : (typeof elem.closest === 'function' ? (elem.closest('details') as HTMLDetailsElement | null) : null);
+    const prevOpen = detailsParent ? Boolean(detailsParent.open) : undefined;
+    const prevExpanded = typeof elem.getAttribute === 'function' ? elem.getAttribute('aria-expanded') : null;
+
     if (options.autoUnfold !== false) {
       this.unfoldAncestors(elem, scope);
     }
@@ -551,11 +566,6 @@ export class InPageActionDispatcher {
       elem.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
 
-    const tagName = (elem.tagName || '').toUpperCase();
-    const detailsParent = tagName === 'DETAILS'
-      ? (elem as HTMLDetailsElement)
-      : (typeof elem.closest === 'function' ? (elem.closest('details') as HTMLDetailsElement | null) : null);
-
     if (detailsParent) {
       detailsParent.open = true;
     } else if (typeof elem.click === 'function') {
@@ -563,6 +573,24 @@ export class InPageActionDispatcher {
     } else {
       this.dispatchCustomEvent('click', {}, elem, scope);
     }
+
+    const verification = verifyDomActionOutcome(detailsParent ? 'open_accordion' : 'click_element', elem);
+    this.transactions.record({
+      tool: detailsParent ? 'open_accordion' : 'click_element',
+      verified: verification.verified,
+      reason: verification.reason,
+      undo: () => {
+        if (detailsParent && typeof prevOpen === 'boolean') {
+          detailsParent.open = prevOpen;
+          return true;
+        }
+        if (prevExpanded !== null && typeof elem.setAttribute === 'function') {
+          elem.setAttribute('aria-expanded', prevExpanded);
+          return true;
+        }
+        return false;
+      },
+    });
 
     if (options.highlight !== false) {
       const hlOpts: HighlightOptions = { scroll: false, autoUnfold: false };
@@ -592,14 +620,19 @@ export class InPageActionDispatcher {
       elem.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
 
-    try {
-      if (typeof elem.focus === 'function') elem.focus();
-      elem.value = value;
-      this.dispatchCustomEvent('input', { value }, elem, scope);
-      this.dispatchCustomEvent('change', { value }, elem, scope);
-    } catch {
+    const previousValue = typeof elem.value === 'string' ? elem.value : '';
+    const writeResult = setFormFieldValueSafe(elem, value, scope);
+    if (!writeResult.verified) {
       return false;
     }
+
+    const verification = verifyDomActionOutcome('fill_field', elem, { value });
+    this.transactions.record({
+      tool: 'fill_field',
+      verified: verification.verified,
+      reason: verification.reason,
+      undo: () => setFormFieldValueSafe(elem, previousValue, scope).verified,
+    });
 
     if (options.highlight !== false) {
       const hlOpts: HighlightOptions = { scroll: false, autoUnfold: false };
@@ -1568,6 +1601,22 @@ export class InPageActionDispatcher {
       try { storage.removeItem(CROSS_PAGE_ACTION_STORAGE_KEY); } catch {}
       return null;
     }
+  }
+
+  undoLastAction(): { undone: boolean; entry?: ActionTransactionRecord } {
+    return this.transactions.rollbackLast();
+  }
+
+  undoAllActions(): { count: number; failed: number } {
+    return this.transactions.rollbackAll();
+  }
+
+  canUndo(): boolean {
+    return this.transactions.canUndo();
+  }
+
+  getActionHistory(): ActionTransactionRecord[] {
+    return this.transactions.getHistory();
   }
 
   cleanup(scope?: Record<string, any>): void {

@@ -1,6 +1,6 @@
 {
   "name": "@framemind/solution",
-  "version": "3.1.0",
+  "version": "3.5.0",
   "private": true,
   "type": "module",
   "description": "Provider-independent local orchestration, knowledge and privacy core for FrameMind agents",
@@ -17,6 +17,8 @@
   ],
   "scripts": {
     "training:evaluate": "node --import ../viktorie-prerov-agent/node_modules/tsx/dist/loader.mjs scripts/evaluate-agents.mjs",
+    "client:onboard": "node scripts/onboard-client.mjs",
+    "tenant:verify": "node scripts/verify-tenant-isolation.mjs",
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "compliance:verify": "node scripts/verify-compliance.mjs",

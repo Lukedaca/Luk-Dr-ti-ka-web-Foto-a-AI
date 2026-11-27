@@ -1,4 +1,5 @@
 import { ActionResolver } from './ActionResolver.js';
+import { buildDecisionTrace } from './DecisionTrace.js';
 import { deferralReason, type DeferralReason, type IntentOrigin } from './AnswerGate.js';
 import { ConversationContext } from './ConversationContext.js';
 import { DataPolicy } from './DataPolicy.js';
@@ -473,11 +474,26 @@ export class FrameMindEngine {
   }
 
   async respond(request: FrameMindRequest): Promise<FrameMindResponse> {
+    const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
     const trace: { semantic?: SemanticIntentDecision } = {};
-    const response = await this.respondInternal(request, trace);
-    return trace.semantic && response.intent === trace.semantic.intentId
-      ? { ...response, semantic: trace.semantic }
-      : response;
+    const rawResponse = await this.respondInternal(request, trace);
+    const endedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+    const response = trace.semantic && rawResponse.intent === trace.semantic.intentId
+      ? { ...rawResponse, semantic: trace.semantic }
+      : rawResponse;
+    const lastSourceId = response.context?.sourceIds?.[response.context.sourceIds.length - 1];
+    const sourceRecord = lastSourceId ? this.store.get(lastSourceId) : undefined;
+    const decisionTrace = buildDecisionTrace(
+      response,
+      endedAt - startedAt,
+      trace.semantic,
+      sourceRecord?.contentHash,
+    );
+    return { ...response, decisionTrace };
   }
 
   private async respondInternal(

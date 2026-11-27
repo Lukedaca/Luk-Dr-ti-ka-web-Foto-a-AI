@@ -464,6 +464,8 @@ export interface FrameMindResponse {
   deferred?: import('./AnswerGate.js').DeferralReason;
   /** 2.6.0: záměr, který jádro navrhovalo, ale nesmělo na něj odpovědět samo. */
   suggestedIntent?: string;
+  /** 3.5.0: auditovatelný, bez-PII rentgen rozhodnutí jádra. */
+  decisionTrace?: import('./DecisionTrace.js').DecisionTrace;
 }
 
 export interface LocalSpeechRecognitionCapability {
