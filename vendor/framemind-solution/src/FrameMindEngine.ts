@@ -1,5 +1,7 @@
 import { ActionResolver } from './ActionResolver.js';
 import { buildDecisionTrace } from './DecisionTrace.js';
+import { composeNaturalCzechReply, detectCzechRegister, type CzechRegister } from './CzechConversationEngine.js';
+import { detectLanguage, expandCrossLingualQuery, resolveLocalizedTemplate, type LanguageDetectionResult, type SupportedLanguageCode, type TranslationMode } from './MultilingualBridge.js';
 import { deferralReason, type DeferralReason, type IntentOrigin } from './AnswerGate.js';
 import { ConversationContext } from './ConversationContext.js';
 import { DataPolicy } from './DataPolicy.js';
@@ -262,6 +264,19 @@ export class FrameMindEngine {
       ? coreQuery
       : queryText;
     let detected = effectiveQuery === coreQuery ? coreDetected : rawDetected;
+    if (detected.id === 'unknown') {
+      const langProbe = detectLanguage(queryText, this.config.locale);
+      if (langProbe.isForeign) {
+        const expanded = expandCrossLingualQuery(queryText, langProbe.lang);
+        if (expanded !== queryText) {
+          const crossDetected = this.intentEngine.detect(expanded, before, now, discourse);
+          if (crossDetected.id !== 'unknown') {
+            detected = crossDetected;
+            effectiveQuery = expanded;
+          }
+        }
+      }
+    }
     let match = detected;
     let facet: ResponseFacet | undefined;
     let semantic: SemanticIntentDecision | undefined;
@@ -477,8 +492,12 @@ export class FrameMindEngine {
     const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();
-    const trace: { semantic?: SemanticIntentDecision } = {};
-    const rawResponse = await this.respondInternal(request, trace);
+    const detectedLanguage = detectLanguage(request.text, this.config.locale);
+    const register: CzechRegister = (detectedLanguage.lang === 'cs' || detectedLanguage.lang === 'sk')
+      ? detectCzechRegister(request.text, request.history)
+      : 'neutral';
+    const trace: { semantic?: SemanticIntentDecision; translationMode?: TranslationMode } = {};
+    const rawResponse = await this.respondInternal(request, trace, detectedLanguage, register);
     const endedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
       ? performance.now()
       : Date.now();
@@ -487,18 +506,34 @@ export class FrameMindEngine {
       : rawResponse;
     const lastSourceId = response.context?.sourceIds?.[response.context.sourceIds.length - 1];
     const sourceRecord = lastSourceId ? this.store.get(lastSourceId) : undefined;
+    const translationMode: TranslationMode = trace.translationMode ?? (detectedLanguage.isForeign ? 'needs-verified-translation' : 'native-kb');
     const decisionTrace = buildDecisionTrace(
       response,
       endedAt - startedAt,
       trace.semantic,
       sourceRecord?.contentHash,
+      {
+        language: detectedLanguage.lang,
+        locale: detectedLanguage.locale,
+        register,
+        translationMode,
+        interrupted: request.afterInterrupt === true,
+      },
     );
-    return { ...response, decisionTrace };
+    return {
+      ...response,
+      detectedLanguage,
+      register,
+      translationMode,
+      decisionTrace,
+    };
   }
 
   private async respondInternal(
     request: FrameMindRequest,
-    trace: { semantic?: SemanticIntentDecision },
+    trace: { semantic?: SemanticIntentDecision; translationMode?: TranslationMode },
+    detectedLanguage: LanguageDetectionResult,
+    register: CzechRegister,
   ): Promise<FrameMindResponse> {
     const sessionCtx = this.requestContext(request.sessionId);
     await this.replayHistory(sessionCtx, request.history, request.now);
@@ -673,10 +708,13 @@ export class FrameMindEngine {
         if (!missingSlot && !facet && recordAlreadySeen && this.config.deductiveReasoning !== false) {
           facet = this.reasoner.deduceFacet(rule, resolved.record, queryText, recordAlreadySeen);
         }
+        const baseLang = (this.config.locale.slice(0, 2).toLowerCase() as SupportedLanguageCode) || 'cs';
+        const localized = resolveLocalizedTemplate(rule.responsesByLang, detectedLanguage.lang, baseLang);
+        trace.translationMode = localized.translationMode;
         const answeredFacet = missingSlot ? undefined : facet;
         let effectiveTemplate = missingSlot
           ? rule.missingTemplate
-          : (answeredFacet?.template ?? resolved.template ?? rule.template);
+          : (localized.template ?? answeredFacet?.template ?? resolved.template ?? rule.template);
 
         // Progressive disclosure: on a follow-up facet turn for a record the visitor already
         // saw in this session, strip the redundant leading {{record.content}} overview.
@@ -697,6 +735,14 @@ export class FrameMindEngine {
           request.text,
           listConjunction,
         );
+        if (request.afterInterrupt && detectedLanguage.lang === 'cs' && !missingSlot) {
+          text = composeNaturalCzechReply({
+            coreText: text,
+            register,
+            afterInterrupt: true,
+            seed: request.text,
+          });
+        }
 
         if (this.config.deductiveReasoning !== false && context.slots.budgetKc && !missingSlot) {
           const budgetConclusion = this.reasoner.deduceBudgetConclusion(text, resolved.record, context.slots.budgetKc);

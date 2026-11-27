@@ -134,7 +134,7 @@ test('FrameMindEngine attaches PII-free DecisionTrace with latency and SHA-256 s
   const res = await engine.respond({ text: 'Kolik stojí agent?', now: new Date(now) });
   assert.equal(res.reason, 'known');
   assert.ok(res.decisionTrace);
-  assert.equal(res.decisionTrace.version, '3.5.0');
+  assert.equal(res.decisionTrace.version, '3.8.0');
   assert.equal(res.decisionTrace.resolutionPath, 'local-deterministic');
   assert.equal(res.decisionTrace.cloudTokensUsed, 0);
   assert.equal(res.decisionTrace.piiFreeGuaranteed, true);

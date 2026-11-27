@@ -1,4 +1,4 @@
-export function buildDecisionTrace(response, latencyMs, semantic, contentHash) {
+export function buildDecisionTrace(response, latencyMs, semantic, contentHash, meta) {
     let resolutionPath;
     if (response.intent === 'safety_refusal') {
         resolutionPath = 'safety-shield';
@@ -16,7 +16,7 @@ export function buildDecisionTrace(response, latencyMs, semantic, contentHash) {
         resolutionPath = 'local-deterministic';
     }
     return {
-        version: '3.5.0',
+        version: '3.8.0',
         resolutionPath,
         intent: response.intent,
         reason: response.reason,
@@ -25,6 +25,11 @@ export function buildDecisionTrace(response, latencyMs, semantic, contentHash) {
         cloudTokensUsed: response.providerUsed ? -1 : 0,
         piiFreeGuaranteed: true,
         actionsCount: Array.isArray(response.actions) ? response.actions.length : 0,
+        ...((meta === null || meta === void 0 ? void 0 : meta.language) ? { language: meta.language } : {}),
+        ...((meta === null || meta === void 0 ? void 0 : meta.locale) ? { locale: meta.locale } : {}),
+        ...((meta === null || meta === void 0 ? void 0 : meta.register) ? { register: meta.register } : {}),
+        ...((meta === null || meta === void 0 ? void 0 : meta.translationMode) ? { translationMode: meta.translationMode } : {}),
+        ...((meta === null || meta === void 0 ? void 0 : meta.interrupted) ? { interrupted: true } : {}),
         ...(response.deferred ? { deferred: response.deferred } : {}),
         ...(response.source
             ? {

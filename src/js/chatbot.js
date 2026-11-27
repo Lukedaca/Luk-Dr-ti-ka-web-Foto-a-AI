@@ -1246,7 +1246,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
           var body = document.createElement('div');
           body.style.cssText = 'margin-top:4px;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,0.14);background:rgba(0,0,0,0.22);line-height:1.4;';
           var lines = [
-            String(trace.resolutionPath || 'local') + ' \u00b7 ' + String(trace.latencyMs != null ? trace.latencyMs : 0) + ' ms',
+            String(trace.resolutionPath || 'local') + ' \u00b7 ' + String(trace.latencyMs != null ? trace.latencyMs : 0) + ' ms' + (trace.language ? ' \u00b7 ' + String(trace.language).toUpperCase() : '') + (trace.register && trace.register !== 'neutral' ? ' \u00b7 ' + String(trace.register) : ''),
             ((typeof currentLang !== 'undefined' && currentLang === 'en') ? 'Cloud tokens: ' : 'Cloud tokeny: ') + String(trace.cloudTokensUsed != null ? trace.cloudTokensUsed : 0) + ' \u00b7 PII: 0'
           ];
           if (trace.source && trace.source.contentHash) {

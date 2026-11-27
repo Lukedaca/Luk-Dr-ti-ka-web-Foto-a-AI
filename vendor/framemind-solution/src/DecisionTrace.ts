@@ -1,5 +1,7 @@
 import type { FrameMindResponse } from './types.js';
 import type { SemanticIntentDecision } from './SemanticIntents.js';
+import type { CzechRegister } from './CzechConversationEngine.js';
+import type { SupportedLanguageCode, TranslationMode } from './MultilingualBridge.js';
 
 export type DecisionResolutionPath =
   | 'safety-shield'
@@ -20,7 +22,7 @@ export interface DecisionTraceSource {
  * Proves why the agent answered, where facts came from, and whether any cloud tokens were spent.
  */
 export interface DecisionTrace {
-  version: '3.5.0';
+  version: '3.8.0';
   resolutionPath: DecisionResolutionPath;
   intent: string;
   reason: FrameMindResponse['reason'];
@@ -29,8 +31,21 @@ export interface DecisionTrace {
   cloudTokensUsed: number;
   piiFreeGuaranteed: true;
   actionsCount: number;
+  language?: SupportedLanguageCode;
+  locale?: string;
+  register?: CzechRegister;
+  translationMode?: TranslationMode;
+  interrupted?: boolean;
   deferred?: string;
   source?: DecisionTraceSource;
+}
+
+export interface DecisionTraceContextMeta {
+  language?: SupportedLanguageCode;
+  locale?: string;
+  register?: CzechRegister;
+  translationMode?: TranslationMode;
+  interrupted?: boolean;
 }
 
 export function buildDecisionTrace(
@@ -38,6 +53,7 @@ export function buildDecisionTrace(
   latencyMs: number,
   semantic?: SemanticIntentDecision,
   contentHash?: string,
+  meta?: DecisionTraceContextMeta,
 ): DecisionTrace {
   let resolutionPath: DecisionResolutionPath;
   if (response.intent === 'safety_refusal') {
@@ -53,7 +69,7 @@ export function buildDecisionTrace(
   }
 
   return {
-    version: '3.5.0',
+    version: '3.8.0',
     resolutionPath,
     intent: response.intent,
     reason: response.reason,
@@ -62,6 +78,11 @@ export function buildDecisionTrace(
     cloudTokensUsed: response.providerUsed ? -1 : 0,
     piiFreeGuaranteed: true,
     actionsCount: Array.isArray(response.actions) ? response.actions.length : 0,
+    ...(meta?.language ? { language: meta.language } : {}),
+    ...(meta?.locale ? { locale: meta.locale } : {}),
+    ...(meta?.register ? { register: meta.register } : {}),
+    ...(meta?.translationMode ? { translationMode: meta.translationMode } : {}),
+    ...(meta?.interrupted ? { interrupted: true } : {}),
     ...(response.deferred ? { deferred: response.deferred } : {}),
     ...(response.source
       ? {

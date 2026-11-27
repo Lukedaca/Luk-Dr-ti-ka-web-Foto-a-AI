@@ -254,6 +254,8 @@ export interface IntentResponseRule {
    */
   selectBy?: SelectBy | SelectBy[];
   template?: string;
+  /** 3.8.0: Optional localized response templates by language code (en, de, sk, pl, uk...). */
+  responsesByLang?: Partial<Record<import('./MultilingualBridge.js').SupportedLanguageCode, string>>;
   staleTemplate?: string;
   cadence?: CadenceConfig;
   clarification?: ClarificationConfig;
@@ -408,6 +410,8 @@ export interface FrameMindRequest {
   sessionId?: string;
   /** Prior user turns (oldest first) for stateless hosts; rebuilds a fresh dialogue context. */
   history?: string[];
+  /** 3.8.0: True when this turn interrupted an active agent utterance. */
+  afterInterrupt?: boolean;
 }
 
 export interface DiscourseEntity {
@@ -466,6 +470,12 @@ export interface FrameMindResponse {
   suggestedIntent?: string;
   /** 3.5.0: auditovatelný, bez-PII rentgen rozhodnutí jádra. */
   decisionTrace?: import('./DecisionTrace.js').DecisionTrace;
+  /** 3.8.0: detekovaný jazyk dotazu (lokálně, bez PII). */
+  detectedLanguage?: import('./MultilingualBridge.js').LanguageDetectionResult;
+  /** 3.8.0: detekovaný registr české konverzace (tykání / vykání / stručnost). */
+  register?: import('./CzechConversationEngine.js').CzechRegister;
+  /** 3.8.0: jak byla odpověď jazykově vyřešena. */
+  translationMode?: import('./MultilingualBridge.js').TranslationMode;
 }
 
 export interface LocalSpeechRecognitionCapability {

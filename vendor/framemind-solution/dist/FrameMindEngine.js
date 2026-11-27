@@ -1,5 +1,7 @@
 import { ActionResolver } from './ActionResolver.js';
 import { buildDecisionTrace } from './DecisionTrace.js';
+import { composeNaturalCzechReply, detectCzechRegister } from './CzechConversationEngine.js';
+import { detectLanguage, expandCrossLingualQuery, resolveLocalizedTemplate } from './MultilingualBridge.js';
 import { deferralReason } from './AnswerGate.js';
 import { ConversationContext } from './ConversationContext.js';
 import { DataPolicy } from './DataPolicy.js';
@@ -219,6 +221,19 @@ export class FrameMindEngine {
             ? coreQuery
             : queryText;
         let detected = effectiveQuery === coreQuery ? coreDetected : rawDetected;
+        if (detected.id === 'unknown') {
+            const langProbe = detectLanguage(queryText, this.config.locale);
+            if (langProbe.isForeign) {
+                const expanded = expandCrossLingualQuery(queryText, langProbe.lang);
+                if (expanded !== queryText) {
+                    const crossDetected = this.intentEngine.detect(expanded, before, now, discourse);
+                    if (crossDetected.id !== 'unknown') {
+                        detected = crossDetected;
+                        effectiveQuery = expanded;
+                    }
+                }
+            }
+        }
         let match = detected;
         let facet;
         let semantic;
@@ -411,12 +426,16 @@ export class FrameMindEngine {
         return { intentId: secondaryClause.match.id, text: secText, recordId: resolved.record.id };
     }
     async respond(request) {
-        var _a, _b;
+        var _a, _b, _c;
         const startedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
             ? performance.now()
             : Date.now();
+        const detectedLanguage = detectLanguage(request.text, this.config.locale);
+        const register = (detectedLanguage.lang === 'cs' || detectedLanguage.lang === 'sk')
+            ? detectCzechRegister(request.text, request.history)
+            : 'neutral';
         const trace = {};
-        const rawResponse = await this.respondInternal(request, trace);
+        const rawResponse = await this.respondInternal(request, trace, detectedLanguage, register);
         const endedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
             ? performance.now()
             : Date.now();
@@ -425,11 +444,24 @@ export class FrameMindEngine {
             : rawResponse;
         const lastSourceId = (_b = (_a = response.context) === null || _a === void 0 ? void 0 : _a.sourceIds) === null || _b === void 0 ? void 0 : _b[response.context.sourceIds.length - 1];
         const sourceRecord = lastSourceId ? this.store.get(lastSourceId) : undefined;
-        const decisionTrace = buildDecisionTrace(response, endedAt - startedAt, trace.semantic, sourceRecord === null || sourceRecord === void 0 ? void 0 : sourceRecord.contentHash);
-        return { ...response, decisionTrace };
+        const translationMode = (_c = trace.translationMode) !== null && _c !== void 0 ? _c : (detectedLanguage.isForeign ? 'needs-verified-translation' : 'native-kb');
+        const decisionTrace = buildDecisionTrace(response, endedAt - startedAt, trace.semantic, sourceRecord === null || sourceRecord === void 0 ? void 0 : sourceRecord.contentHash, {
+            language: detectedLanguage.lang,
+            locale: detectedLanguage.locale,
+            register,
+            translationMode,
+            interrupted: request.afterInterrupt === true,
+        });
+        return {
+            ...response,
+            detectedLanguage,
+            register,
+            translationMode,
+            decisionTrace,
+        };
     }
-    async respondInternal(request, trace) {
-        var _a, _b, _c, _d, _e, _f, _g;
+    async respondInternal(request, trace, detectedLanguage, register) {
+        var _a, _b, _c, _d, _e, _f, _g, _h;
         const sessionCtx = this.requestContext(request.sessionId);
         await this.replayHistory(sessionCtx, request.history, request.now);
         // 1. Safety Shield: block profanity, insults and prompt injections immediately
@@ -589,10 +621,13 @@ export class FrameMindEngine {
                 if (!missingSlot && !facet && recordAlreadySeen && this.config.deductiveReasoning !== false) {
                     facet = this.reasoner.deduceFacet(rule, resolved.record, queryText, recordAlreadySeen);
                 }
+                const baseLang = this.config.locale.slice(0, 2).toLowerCase() || 'cs';
+                const localized = resolveLocalizedTemplate(rule.responsesByLang, detectedLanguage.lang, baseLang);
+                trace.translationMode = localized.translationMode;
                 const answeredFacet = missingSlot ? undefined : facet;
                 let effectiveTemplate = missingSlot
                     ? rule.missingTemplate
-                    : ((_e = (_d = answeredFacet === null || answeredFacet === void 0 ? void 0 : answeredFacet.template) !== null && _d !== void 0 ? _d : resolved.template) !== null && _e !== void 0 ? _e : rule.template);
+                    : ((_f = (_e = (_d = localized.template) !== null && _d !== void 0 ? _d : answeredFacet === null || answeredFacet === void 0 ? void 0 : answeredFacet.template) !== null && _e !== void 0 ? _e : resolved.template) !== null && _f !== void 0 ? _f : rule.template);
                 // Progressive disclosure: on a follow-up facet turn for a record the visitor already
                 // saw in this session, strip the redundant leading {{record.content}} overview.
                 if (!missingSlot
@@ -602,6 +637,14 @@ export class FrameMindEngine {
                     effectiveTemplate = stripLeadingRecordContent(answeredFacet.template);
                 }
                 let text = this.composer.compose(effectiveTemplate, resolved.record, context, rule.cadence, request.text, listConjunction);
+                if (request.afterInterrupt && detectedLanguage.lang === 'cs' && !missingSlot) {
+                    text = composeNaturalCzechReply({
+                        coreText: text,
+                        register,
+                        afterInterrupt: true,
+                        seed: request.text,
+                    });
+                }
                 if (this.config.deductiveReasoning !== false && context.slots.budgetKc && !missingSlot) {
                     const budgetConclusion = this.reasoner.deduceBudgetConclusion(text, resolved.record, context.slots.budgetKc);
                     if (budgetConclusion && !text.includes('rozpočtu') && !text.includes('rozpočet')) {
@@ -649,7 +692,7 @@ export class FrameMindEngine {
                 }
             }
             if (resolved.record && resolved.freshness !== 'fresh') {
-                const text = this.composer.compose((_f = rule.staleTemplate) !== null && _f !== void 0 ? _f : this.config.staleResponse, resolved.record, context, rule.cadence, request.text, listConjunction);
+                const text = this.composer.compose((_g = rule.staleTemplate) !== null && _g !== void 0 ? _g : this.config.staleResponse, resolved.record, context, rule.cadence, request.text, listConjunction);
                 sessionCtx.discourse.advanceTurn(request.text, text, match.id);
                 return {
                     text,
@@ -668,7 +711,7 @@ export class FrameMindEngine {
         }
         const deferredFields = deferral ? { deferred: deferral.reason, suggestedIntent: deferral.intent } : {};
         if (this.config.mode === 'managed'
-            && ((_g = this.config.provider) === null || _g === void 0 ? void 0 : _g.enabled)
+            && ((_h = this.config.provider) === null || _h === void 0 ? void 0 : _h.enabled)
             && request.allowManagedProvider === true
             && typeof request.providerText === 'string') {
             const provider = await this.providerRouter.generate(request.providerText, this.config.locale, context, true, this.config.provider.allowedContextSlots, this.config.provider.maxInputChars);

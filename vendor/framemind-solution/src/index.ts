@@ -44,3 +44,6 @@ export * from './RealtimeVoiceAdapter.js';
 export * from './ActionTransactionLog.js';
 export * from './GoalWorkflowEngine.js';
 export * from './DecisionTrace.js';
+export * from './TurnTakingController.js';
+export * from './CzechConversationEngine.js';
+export * from './MultilingualBridge.js';
