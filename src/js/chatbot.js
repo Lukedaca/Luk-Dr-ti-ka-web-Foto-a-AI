@@ -7,6 +7,7 @@ import {
   findSiteLinkIntent,
   collectDomSiteLinks,
   PendingNavigationManager,
+  PendingActionCoordinator,
   extractProfileSiteLinks,
   InPageActionDispatcher,
   collectDomInteractiveTargets,
@@ -46,7 +47,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   }
   var lukasDiscourseContext = createLukasDiscourseContext();
   var pendingNavManager = new PendingNavigationManager();
+  var actionCoordinator = new PendingActionCoordinator();
   var actionDispatcher = new InPageActionDispatcher();
+  var chatbotCueSentenceIdx = 0;
 
   var CHATBOT_AGENT_FORM_URL = '/';
   var CHATBOT_AGENT_FORM_NAME = 'lukas-ai-agent';
@@ -555,6 +558,8 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     }
     chatbotStreamChain = Promise.resolve();
     pendingNavManager.cancel();
+    actionCoordinator.cancel();
+    chatbotCueSentenceIdx = 0;
   }
 
   function chatbotFindNativeVoice(lang) {
@@ -779,12 +784,14 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       return;
     }
     chatbotAudioPlaying = true;
+    actionCoordinator.notifyCuePoint(chatbotCueSentenceIdx++);
     chatbotPlayQueuedBuffer(next.audio, next.sampleRate, next.requestId)
       .catch(function(err) { console.error('Queue play error:', err); })
       .then(function() {
         chatbotAudioPlaying = false;
         chatbotDrainAudioQueue();
         if (chatbotAudioQueue.length === 0 && !chatbotAudioPlaying) {
+          actionCoordinator.notifySpeakEnd();
           pendingNavManager.flush();
         }
       });
@@ -837,6 +844,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       var i = chatbotStreamSources.indexOf(src);
       if (i >= 0) chatbotStreamSources.splice(i, 1);
       if (chatbotStreamSources.length === 0) {
+        actionCoordinator.notifySpeakEnd();
         pendingNavManager.flush();
       }
     };
@@ -1842,7 +1850,26 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     compare_elements: function(args) {
       var raw = args.targets || [args.first, args.second].filter(Boolean).join('|');
       var parts = String(raw).split('|').map(function(s) { return s.trim(); }).filter(Boolean);
-      if (parts.length >= 2) actionDispatcher.compareElements(parts);
+      if (parts.length >= 2) {
+        var handle = actionDispatcher.compareElements(parts);
+        if (handle && handle.items && handle.items.length > 1) {
+          var steps = handle.items.slice(1).map(function(_item, idx) {
+            return {
+              sentenceIndex: idx + 1,
+              action: { id: 'compare-focus-' + (idx + 1), tool: 'compare_focus', args: { index: String(idx + 1) } }
+            };
+          });
+          actionCoordinator.scheduleSequence(
+            steps,
+            function(stepAction) {
+              var focusIdx = Number(stepAction.args && stepAction.args.index || 0);
+              actionDispatcher.activateComparativeFocus(focusIdx);
+            },
+            function() { return Boolean(chatbotAudioPlaying || chatbotAudioQueue.length > 0 || chatbotStreamSources.length > 0); },
+            4500
+          );
+        }
+      }
     },
     toggle_theme: function(args) {
       var mode = args && args.mode;
@@ -2709,6 +2736,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       chatbotUpdateUnreadBadge();
     }
 
+    if ((!Array.isArray(replyActions) || replyActions.length === 0) && replyText && replyText.length >= 40) {
+      actionDispatcher.groundEvidenceInDom(replyText, { durationMs: 4200 });
+    }
     if (Array.isArray(replyActions) && replyActions.length > 0) {
       setTimeout(function() {
         replyActions.forEach(function(action) {
