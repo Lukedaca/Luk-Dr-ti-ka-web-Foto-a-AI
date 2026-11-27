@@ -1,6 +1,8 @@
-# FrameMind Solution 3.0.0
+# FrameMind Solution 3.1.0
 
 FrameMind Solution is a provider-independent orchestration, knowledge and privacy layer. It is not a foundation model or LLM.
+
+Version 3.1.0 extends `AgentMetrics` with bounded, PII-free ROI metrics (`answer_source`: `local`/`llm`/`fallback`, and `dom_action`: executed UI action codes) so deployments can measure local zero-token resolution share and page-control engagement without storing visitor text.
 
 Version 3.0.0 introduces shared contracts for confirmed leads and aggregate agent metrics, with a self-hosted delivery service in `services/delivery`. Viktorka sends confirmed club contacts and its weekly digest through Stalwart. FrameMind.cz uses the service for confirmed enquiries and analytics. Lukáš AI uses it for weekly statistics and handles contact submissions through Netlify Forms. [Production delivery and verification](docs/OWN-DELIVERY-CHECKPOINT-20261115.md)
 

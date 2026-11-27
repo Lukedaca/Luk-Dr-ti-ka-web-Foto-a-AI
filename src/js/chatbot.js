@@ -2736,8 +2736,11 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       chatbotUpdateUnreadBadge();
     }
 
+    chatbotTrack('answer_source', 'local');
     if ((!Array.isArray(replyActions) || replyActions.length === 0) && replyText && replyText.length >= 40) {
-      actionDispatcher.groundEvidenceInDom(replyText, { durationMs: 4200 });
+      if (actionDispatcher.groundEvidenceInDom(replyText, { durationMs: 4200 })) {
+        chatbotTrack('dom_action', 'ground_evidence');
+      }
     }
     if (Array.isArray(replyActions) && replyActions.length > 0) {
       setTimeout(function() {

@@ -44,15 +44,39 @@ const LEAD_LABELS = Object.freeze({
 const CHAT_ERROR_RE = /^(?:limit_reached|failed_(?:online|offline))$/;
 const TRIVIAL_RE = /^(?:ano|ne|jo|diky|dik|dekuji|dekuju|prosim|ok|okej|dobre|super|yes|no|thanks|thank you|please)$/;
 
+const ANSWER_SOURCE_LABELS = Object.freeze({
+  local: 'Lokální jádro (0 Kč)',
+  llm: 'Řízený LLM fallback',
+  fallback: 'Lokální záloha',
+});
+
+const DOM_ACTION_LABELS = Object.freeze({
+  navigate: 'Navigace na stránku',
+  scroll_to: 'Posun na sekci',
+  highlight_element: 'Zvýraznění prvku',
+  highlight_range: 'Zvýraznění přesné věty',
+  compare_elements: 'Porovnání položek',
+  click_element: 'Kliknutí na prvek',
+  switch_tab: 'Přepnutí záložky',
+  open_accordion: 'Rozbalení sekce',
+  fill_field: 'Předvyplnění pole',
+  open_menu: 'Otevření nabídky',
+  set_theme: 'Přepnutí motivu',
+  ground_evidence: 'Deiktický důkaz v textu',
+});
+
 // Kód, který smí nést daný typ události. Typ bez záznamu žádný kód nenese.
 const NAME_RULES = Object.freeze({
   question_topic: (name) => Object.hasOwn(QUESTION_TOPIC_LABELS, name),
   lead_sent: (name) => Object.hasOwn(LEAD_LABELS, name),
   chat_error: (name) => CHAT_ERROR_RE.test(name),
+  answer_source: (name) => Object.hasOwn(ANSWER_SOURCE_LABELS, name),
+  dom_action: (name) => Object.hasOwn(DOM_ACTION_LABELS, name),
 });
 
 const EVENT_TYPES = new Set([
   'conversation_started', 'user_message', 'question_topic', 'chat_error', 'tour_started', 'lead_sent',
+  'answer_source', 'dom_action',
 ]);
 
 // Jen veřejné stránky tohoto webu; libovolná cesta může obsahovat osobní údaj.
