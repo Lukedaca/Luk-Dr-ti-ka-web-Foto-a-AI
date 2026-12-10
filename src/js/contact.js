@@ -1,3 +1,8 @@
+import { submitContactLead } from '../lib/contact-lead.mjs';
+import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analytics.mjs';
+
+const trackContact = createAgentTracker({ endpoint: OWN_ANALYTICS_ENDPOINT }).track;
+
 /**
  * Contact module - lazy loaded on scroll
  * Hybrid agent writing helper and contact form handling
@@ -322,7 +327,7 @@ if (contactForm) {
     contactForm.addEventListener('submit', async (e) => {
         e.preventDefault();
 
-        if (!contactForm.action) return;
+        if (!e.isTrusted || !contactForm.action) return;
         if (!validateContactForm()) {
             if (statusEl) statusEl.textContent = 'Zkontrolujte prosím povinná pole.';
             return;
@@ -332,27 +337,17 @@ if (contactForm) {
         if (submitBtn) submitBtn.disabled = true;
 
         try {
-            // Netlify Forms vyžadují URL-encoded body a form-name field
-            const formData = new FormData(contactForm);
-            const params = new URLSearchParams();
-            for (const [key, value] of formData.entries()) {
-                params.append(key, typeof value === 'string' ? value : String(value));
-            }
-            if (!params.has('form-name')) params.set('form-name', 'contact');
-
-            const response = await fetch('/', {
-                method: 'POST',
-                body: params.toString(),
-                headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                    'Accept': 'application/json, text/html;q=0.9'
-                }
+            const response = await submitContactLead(new FormData(contactForm), {
+                fetch: window.fetch.bind(window),
+                track: trackContact,
+                agentLead: contactForm.dataset.agentLead === 'true',
             });
 
             // Netlify vrací 200 redirect na thank-you stránku
             if (response.ok || response.status === 200) {
                 if (statusEl) statusEl.textContent = 'Děkuji! Zpráva byla odeslána.';
                 contactForm.reset();
+                delete contactForm.dataset.agentLead;
             } else {
                 if (statusEl) statusEl.textContent = 'Odeslání se nepodařilo. Zkuste to prosím znovu.';
             }

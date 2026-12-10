@@ -1,29 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 
-test('formulář započítá jen úspěšně odeslanou poptávku, bez údajů klienta', async () => {
-  const source = await readFile(new URL('../src/js/chatbot.js', import.meta.url), 'utf8');
-  const start = source.indexOf('  function chatbotPostAgentForm(');
-  const end = source.indexOf('  // ===== Engine:', start);
-  assert.ok(start >= 0 && end > start);
-  for (const outcome of ['success', 'http_error', 'offline']) {
+test('formulář započítá jen úspěšně odeslanou poptávku agenta a neposílá přepis', async () => {
+  const { submitContactLead } = await import('../src/lib/contact-lead.mjs');
+  const data = new FormData();
+  data.set('name', 'Jana');
+  data.set('email', 'jana@example.invalid');
+  data.set('service', 'fotografie');
+  data.set('message', 'Ráda bych domluvila focení.');
+  data.set('history', 'NEODESÍLAT');
+  data.set('transcript', 'NEODESÍLAT');
+  data.set('form-name', 'lukas-ai-agent');
+  for (const outcome of ['success', 'http_error', 'offline', 'manual']) {
     const events = [];
-    const send = runInNewContext(`${source.slice(start, end)}; chatbotPostAgentForm`, {
-      URLSearchParams,
-      CHATBOT_AGENT_FORM_NAME: 'test-form',
-      CHATBOT_AGENT_FORM_URL: '/',
-      fetch: async () => {
+    const submit = submitContactLead(data, {
+      agentLead: outcome !== 'manual',
+      fetch: async (url, opts) => {
+        assert.equal(url, '/');
+        assert.equal(opts.method, 'POST');
+        assert.deepEqual(Object.fromEntries(new URLSearchParams(opts.body)), {
+          'form-name': 'contact',
+          name: 'Jana', email: 'jana@example.invalid', service: 'fotografie',
+          message: 'Ráda bych domluvila focení.',
+        });
         if (outcome === 'offline') throw new Error('offline');
-        return { ok: outcome === 'success' };
+        return { ok: outcome === 'success' || outcome === 'manual' };
       },
-      chatbotTrack: (...args) => events.push(args),
-      console: { warn() {} },
+      track: (...args) => events.push(args),
     });
-    await send('Poptávka', { type: 'send_inquiry', email: 'jana@example.cz', message: 'Soukromý text' });
+    if (outcome === 'offline') await assert.rejects(submit, /offline/);
+    else await submit;
     assert.deepEqual(events, outcome === 'success' ? [['lead_sent', 'send_inquiry']] : []);
   }
 });

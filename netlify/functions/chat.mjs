@@ -35,6 +35,13 @@ import {
   SAFE_PROMPT_LEAK_REPLY,
 } from "../../src/lib/chat-privacy.mjs";
 
+import { prepareExplicitLead } from "../../src/lib/contact-lead.mjs";
+
+const CONTACT_WRITE_TOOLS = new Set([
+  "prefill_contact_form", "send_inquiry", "request_callback",
+  "subscribe_newsletter", "book_consultation", "send_brief_to_email",
+]);
+
 const DEFAULT_MODE = "talk";
 const MAX_MSG_LENGTH = 700;
 const CHAT_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-3.8-flash";
@@ -310,9 +317,7 @@ POPTAVKY A OBJEDNAVKY
 - Pokud chybi dulezite udaje, neblokuj se: dej pouzitelnou sablonu s jasnymi misty k doplneni a rekni, ktere udaje doplnit.
 - Nikdy si nevymyslej typ foceni, termin, misto, cenu ani rozsah zakazky. Kdyz chybi, pouzij hranate placeholdery.
 - Nikdy nepouzivej Prahu jako domyslene misto. Pokud misto chybi, napis [misto] nebo "Prerov / okoli" jen jako volbu k uprave.
-- Pro odeslani poptavky nejdriv vyzadej jmeno, email, typ foceni/sluzby, termin, misto a kratkou zpravu.
-- send_inquiry pouzij jen pokud uzivatel poskytl potrebne udaje a explicitne potvrdi, ze to chce odeslat.
-- Jinak mu pomoz text pripravit a pripadne ho posun na kontaktni formular.
+- Nikdy neposilej poptavku ani jeji prepis z chatu. Nezadavej kontaktni udaje do chatu. Jen pri vyslovne zadosti nasmeruj uzivatele na viditelny kontaktni formular, kde sam doplni a odesle zpravu.
 
 STYL - PROFESIONALNI HYBRIDNI AGENT
 - Mluvíš jako profesionální digitální reprezentace Lukáše. Jsi věcný, klidný a užitečný.
@@ -591,225 +596,12 @@ function isInquiryDraftRequest(text) {
     (includesAny(text, ["napsat", "napis", "sepsat", "objednavku", "zpravu"]) || text.includes("pro lukase"));
 }
 
-function getUserTextThread(messages) {
-  return (Array.isArray(messages) ? messages : [])
-    .filter((message) => message && message.role === "user")
-    .map((message) => String(message.content || ""))
-    .join("\n");
-}
-
-function extractEmail(text) {
-  const match = String(text || "").match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
-  return match ? match[0].trim() : "";
-}
-
-function extractPhone(text) {
-  const match = String(text || "").match(/(?:\+?\d[\s().-]*){7,}/);
-  return match ? match[0].replace(/\s+/g, " ").trim() : "";
-}
-
-function extractName(text) {
-  const raw = String(text || "").trim();
-  const patterns = [
-    /(?:jmenuji se|jmenuju se|jmeno je|jméno je|jmeno:|jméno:)\s+([^\n,.;]{2,80})/i,
-    /(?:jmeno|jméno)\s+([^\n,.;]{2,80})/i,
-    /(?:moje jmeno je|moje jméno je)\s+([^\n,.;]{2,80})/i,
-    /(?:^|\n)\s*([A-ZÁ-Ž][a-zá-ž]+(?:\s+[A-ZÁ-Ž][a-zá-ž]+){1,3})\s*,?\s*(?:e-?mail|mail|[A-Z0-9._%+-]+@)/i,
-    /(?:jsem)\s+([A-ZÁ-Ž][a-zá-ž]+(?:\s+[A-ZÁ-Ž][a-zá-ž]+){1,3})(?=\s*,|\s+e-?mail|\s+mail|$)/i,
-  ];
-
-  for (const pattern of patterns) {
-    const match = raw.match(pattern);
-    if (match && match[1]) {
-      return match[1].replace(/\s+/g, " ").trim().slice(0, 80);
-    }
-  }
-
-  return "";
-}
-
-function inferLeadService(normalizedText) {
-  const text = String(normalizedText || "");
-  if (includesAny(text, ["klubovy web", "klubovni web", "web pro klub", "klubove stranky", "klubovy stranky"])) return "webovy-projekt";
-  if (includesAny(text, ["webove stranky", "webovy projekt", "udelat web", "vytvorit web", "novy web", "klubovy web", "web"])) return "webovy-projekt";
-  if (includesAny(text, ["chatbot", "ai agent", "agent na miru"])) return "ai-agent-na-miru";
-  if (includesAny(text, ["automatizac", "automatizovat"])) return "automatizace";
-  if (includesAny(text, ["konzultace", "poradenstvi"])) return "konzultace";
-  if (includesAny(text, ["produktove foceni", "produkt"])) return "produktove-foceni";
-  if (includesAny(text, ["sportovni foceni", "sport", "utkani", "zapas"])) return "sportovni-foceni";
-  if (includesAny(text, ["portretni foceni", "portret", "profilov"])) return "portretni-foceni";
-  if (includesAny(text, ["akce", "event"])) return "akcni-foceni";
-  if (includesAny(text, ["foceni", "fotky", "fotografie", "foto"])) return "fotografie";
-  return "";
-}
-
-function leadServiceLabel(service) {
-  const labels = {
-    "webovy-projekt": "webový projekt",
-    "ai-agent-na-miru": "AI agenta nebo chatbota",
-    "ai-chatbot": "AI chatbota",
-    "ai": "AI řešení",
-    "ai-builder": "AI řešení",
-    "automatizace": "automatizaci",
-    "konzultace": "konzultaci",
-    "portretni-foceni": "portrétní focení",
-    "sportovni-foceni": "sportovní focení",
-    "akcni-foceni": "focení akce",
-    "produktove-foceni": "produktové focení",
-    "fotografie": "focení",
-  };
-  return labels[service] || "spolupráci";
-}
-
-function hasExplicitLeadSendConsent(normalizedText) {
-  const text = String(normalizedText || "");
-  return includesAny(text, [
-    "ano posli",
-    "ano odesli",
-    "muze jit",
-    "muzes poslat",
-    "muzes odeslat",
-    "posli to",
-    "odesli to",
-    "odeslat",
-    "odesli",
-    "poslat",
-    "posli",
-    "potvrzuji",
-  ]);
-}
-
-function isLeadRequestContext(mode, messages) {
-  const lastUser = normalizeText(getLastUserMessage(messages));
-  const thread = normalizeText(getUserTextThread(messages));
-  if (!thread) return false;
-  if (isInquiryRequest(lastUser) || isInquiryRequest(thread)) return true;
-
-  const service = inferLeadService(thread);
-  if (!service) return false;
-
-  return normalizeMode(mode) === "build" || includesAny(thread, [
-    "objednav",
-    "poptav",
-    "formular",
-    "kontakt",
-    "lukas",
-    "lukasem",
-    "spoluprac",
-    "zakazk",
-    "brief",
-    "domluv",
-    "chci",
-    "hledam",
-    "mam zajem",
-    "potrebuju",
-    "potrebuji",
-    "potrebujem",
-    "pro firmu",
-    "je to pro",
-    "udelate",
-    "zajem",
-  ]);
-}
-
-function collectLeadDetails(messages) {
-  const rawThread = getUserTextThread(messages);
-  const normalizedThread = normalizeText(rawThread);
-  const lastUser = getLastUserMessage(messages);
-  const normalizedLast = normalizeText(lastUser);
-  const service = inferLeadService(normalizedThread);
-  const email = extractEmail(rawThread);
-  const phone = extractPhone(rawThread);
-  const name = extractName(rawThread);
-
-  return {
-    service,
-    serviceLabel: leadServiceLabel(service),
-    email,
-    phone,
-    name,
-    sendConsent: hasExplicitLeadSendConsent(normalizedLast),
-    normalizedThread,
-  };
-}
-
-function buildLeadDraft(details) {
-  if (details.service === "webovy-projekt") {
-    const clubPart = details.normalizedThread.includes("klub") ? "klubový web" : "webový projekt";
-    return `Dobrý den Lukáši, mám zájem o ${clubPart}. Zatím nemáme hotové všechny detaily a rádi je domluvíme přímo s vámi. Prosím o návrh dalšího postupu a krátkou domluvu.`;
-  }
-
-  if (details.service === "ai-agent-na-miru" || details.service === "ai-chatbot" || details.service === "ai") {
-    return "Dobrý den Lukáši, mám zájem o AI chatbota nebo agenta na míru. Zatím nemám všechny detaily a rád/ráda je domluvím přímo s vámi. Prosím o návrh dalšího postupu.";
-  }
-
-  if (details.service === "automatizace") {
-    return "Dobrý den Lukáši, mám zájem o automatizaci procesů. Zatím nemám všechny detaily a rád/ráda je domluvím přímo s vámi. Prosím o návrh dalšího postupu.";
-  }
-
-  if (details.service && details.service.includes("foceni")) {
-    return `Dobrý den Lukáši, mám zájem o ${details.serviceLabel}. Zatím nemám všechny detaily a rád/ráda je domluvím přímo s vámi. Prosím o návrh dalšího postupu.`;
-  }
-
-  return "Dobrý den Lukáši, mám zájem o spolupráci. Zatím nemám všechny detaily a rád/ráda je domluvím přímo s vámi. Prosím o návrh dalšího postupu.";
-}
-
-function buildLeadPrefillArgs(details, draft) {
-  const args = { message: draft };
-  if (details.service) args.service = details.service;
-  if (details.name) args.name = details.name;
-  if (details.email) args.email = details.email;
-  return args;
-}
-
-function buildDeterministicLeadResponse(mode, messages) {
-  if (!isLeadRequestContext(mode, messages)) return null;
-
-  const details = collectLeadDetails(messages);
-  const draft = buildLeadDraft(details);
-  const missing = [];
-  if (!details.name) missing.push("jméno");
-  if (!details.email) missing.push("e-mail");
-
-  const prefillArgs = buildLeadPrefillArgs(details, draft);
-
-  if (details.sendConsent && missing.length === 0) {
-    const sendArgs = {
-      name: details.name,
-      email: details.email,
-      message: draft,
-    };
-    if (details.service) sendArgs.service = details.service;
-    if (details.phone) sendArgs.phone = details.phone;
-
-    return {
-      text: `Hotovo, poptávku na ${details.serviceLabel} odesílám Lukášovi. Do formuláře jsem zároveň vložil text poptávky, ať je vidět, co odchází.`,
-      actions: [
-        { tool: "prefill_contact_form", args: prefillArgs },
-        { tool: "send_inquiry", args: sendArgs },
-      ],
-    };
-  }
-
-  const missingText = missing.length
-    ? `K odeslání mi ještě pošli ${missing.join(" a ")}; potom napiš „ano, odešli“.`
-    : "Před odesláním mi ještě potvrď „ano, odešli“.";
-
-  return {
-    text: `Jasně, beru to jako poptávku na ${details.serviceLabel}. Otevírám kontakt a předvyplním zprávu pro Lukáše. ${missingText}`,
-    actions: [
-      { tool: "prefill_contact_form", args: prefillArgs },
-      { tool: "highlight_element", args: { target: "contact-form" } },
-    ],
-  };
-}
-
 function buildInquiryProviderFallback(messages) {
   const normalized = normalizeText(getLastUserMessage(messages));
-  if (!isInquiryRequest(normalized)) return null;
+  if (!prepareExplicitLead(normalized)) return null;
 
   if (isInquirySendRequest(normalized)) {
-    return "Plnou odpověď na míru teď nedokážu dokončit, ale poptávku můžeme připravit prakticky. Pro odeslání potřebuji jméno, e-mail, typ focení nebo služby, termín, místo a krátkou zprávu. Pošli ty údaje v jedné zprávě, nebo je vyplň ve formuláři níže. [[ACTION:scroll:contactform]]";
+    return "Plnou odpověď na míru teď nedokážu dokončit, ale poptávku můžeme připravit prakticky. Pro odeslání potřebuji jméno, e-mail, typ focení nebo služby, termín, místo a krátkou zprávu. Vyplň tyto údaje přímo v kontaktním formuláři a zprávu sám odešli. [[ACTION:scroll:contactform]]";
   }
 
   return "Plnou odpověď na míru teď nedokážu dokončit, ale použitelný základ zprávy může být: Ahoj Lukáši, mám zájem o [focení / AI řešení / web / automatizaci]. Potřebuji vyřešit [co], ideálně [termín], v místě [místo / online]. Kontakt na mě je [e-mail/telefon]. [[ACTION:scroll:contactform]]";
@@ -905,8 +697,8 @@ function needsInquiryRepair(text, messages) {
   return false;
 }
 
-function isTechnicalSupportRequest(text, mode = DEFAULT_MODE, messages = []) {
-  if (isLeadRequestContext(mode, messages) && !includesTechnicalHelpTerm(text)) {
+function isTechnicalSupportRequest(text, _mode = DEFAULT_MODE, messages = []) {
+  if (prepareExplicitLead(getLastUserMessage(messages)) && !includesTechnicalHelpTerm(text)) {
     return false;
   }
 
@@ -1353,7 +1145,7 @@ const VISUAL_ONLY_TOOLS = new Set(["scroll_to", "highlight_element"]);
 function buildActionConfirmationText(actions) {
   const tools = new Set((Array.isArray(actions) ? actions : []).map((action) => action?.tool).filter(Boolean));
   if (!tools.size) return "";
-  if (tools.has("send_inquiry")) return "Odesílám poptávku Lukášovi.";
+  if (tools.has("send_inquiry")) return "Poptávku můžeš odeslat přímo v kontaktním formuláři.";
   if (tools.has("prefill_contact_form")) return "Předvyplňuji kontaktní formulář.";
   if (tools.has("filter_gallery")) return "Filtruji portfolio podle tvého zadání.";
   if (tools.has("show_project_detail")) return "Otevírám detail vybraného projektu.";
@@ -1809,7 +1601,8 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
     return { fullText: deterministicAction.text, actions: deterministicAction.actions };
   }
 
-  const leadFlow = buildDeterministicLeadResponse(mode, messages);
+  const lead = prepareExplicitLead(getLastUserMessage(messages));
+  const leadFlow = lead ? { text: lead.reply, actions: [{ tool: "scroll_to", args: { section: "kontakt" } }] } : null;
   if (leadFlow) {
     await writeResolvedText(writer, encoder, leadFlow.text, {
       mode,
@@ -2036,7 +1829,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
   let validatedActions = [];
   if (rawCalls.length) {
     const sanitized = sanitizeToolCalls(rawCalls);
-    validatedActions = sanitized.actions;
+    validatedActions = sanitized.actions.filter((action) => !CONTACT_WRITE_TOOLS.has(action.tool));
     if (sanitized.errors.length) {
       console.warn("[tool-validator]", sanitized.errors);
     }
@@ -2150,7 +1943,7 @@ export default async (req) => {
         configured: !!getGeminiApiKey(),
         model: CHAT_MODEL,
       },
-      tools: ENABLE_TOOLS ? TOOLS.map((t) => t.function.name) : [],
+      tools: ENABLE_TOOLS ? TOOLS.map((t) => t.function.name).filter((name) => !CONTACT_WRITE_TOOLS.has(name)) : [],
       turnstile_required: REQUIRE_TURNSTILE,
       memory: {
         opt_in: true,

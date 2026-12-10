@@ -43,22 +43,6 @@ function getClientIp(req) {
   return (xff && xff.split(",")[0].trim()) || req.headers.get("client-ip") || "unknown";
 }
 
-// Demo data pro předvyplnění formuláře — nikdy se neodesílá, jen vizuální ukázka.
-const DEMO_PREFILL = {
-  cs: {
-    name: "Ukázková firma",
-    email: "ukazka@vase-firma.cz",
-    service: "ai-agent-na-miru",
-    message: "Chceme na web hybridního agenta jako tenhle — ať mluví i ovládá stránku.",
-  },
-  en: {
-    name: "Demo Company",
-    email: "demo@your-company.com",
-    service: "ai-agent-na-miru",
-    message: "We want a hybrid agent like this on our site — one that talks and drives the page.",
-  },
-};
-
 // Validátory argumentů jednotlivých nástrojů. Vrací očištěné args, nebo null = zahodit krok.
 const STEP_VALIDATORS = {
   scroll_to: (a) => (SECTIONS.includes(a && a.section) ? { section: a.section } : null),
@@ -73,12 +57,11 @@ const STEP_VALIDATORS = {
       ? { service_a: a.service_a, service_b: a.service_b }
       : null,
   check_availability: () => ({}),
-  // prefill_contact_form se řeší zvlášť (injektujeme demo data, ignorujeme co řekl model).
 };
 
-const ALLOWED_TOOLS = Object.keys(STEP_VALIDATORS).concat(["prefill_contact_form"]);
+const ALLOWED_TOOLS = Object.keys(STEP_VALIDATORS);
 
-function validateSteps(raw, lang) {
+function validateSteps(raw) {
   if (!Array.isArray(raw)) return null;
   const out = [];
   for (const s of raw) {
@@ -88,13 +71,8 @@ function validateSteps(raw, lang) {
     const tool = typeof s.tool === "string" ? s.tool : "";
     if (!ALLOWED_TOOLS.includes(tool)) continue;
 
-    let args;
-    if (tool === "prefill_contact_form") {
-      args = DEMO_PREFILL[lang] || DEMO_PREFILL.cs;
-    } else {
-      args = STEP_VALIDATORS[tool](s.args || {});
-      if (args === null) continue;
-    }
+    const args = STEP_VALIDATORS[tool](s.args || {});
+    if (args === null) continue;
 
     out.push({ say, tool, args });
     if (out.length >= MAX_STEPS) break;
@@ -113,7 +91,6 @@ function buildSystemPrompt(lang) {
     `play_showreel{}`,
     `toggle_theme{mode: light|dark|toggle}`,
     `check_availability{}`,
-    `prefill_contact_form{}  (args se ignorují, doplní se demo data)`,
   ].join("\n");
 
   if (lang === "en") {
@@ -123,7 +100,7 @@ Return STRICT JSON only: {"steps":[{"say": string, "tool": string, "args": objec
 - 5 to 6 steps. Each "say" is ONE short spoken English sentence, max ~140 chars, warm and confident, no markdown, no emoji.
 - Use ONLY these tools and arg enums:
 ${toolMenu}
-- Flow: greet + go to skills/hybrid agent and highlight it → show portfolio (filter_gallery) → show credibility (show_portfolio_stats or show_pricing) → end at kontakt with prefill_contact_form.
+- Flow: greet + go to skills/hybrid agent and highlight it → show portfolio (filter_gallery) → show credibility (show_portfolio_stats or show_pricing) → end by showing the contact section via scroll_to without filling any fields.
 - If a business context is given, tailor every line to that industry ("for your e-shop…").
 - Sell the idea that the agent both talks AND operates the site. Never promise prices or discounts.`;
   }
@@ -134,7 +111,7 @@ Vrať VÝHRADNĚ striktní JSON: {"steps":[{"say": string, "tool": string, "args
 - 5 až 6 kroků. Každé "say" je JEDNA krátká mluvená česká věta, max ~140 znaků, vřelá a sebevědomá, žádný markdown, žádné emoji.
 - Používej POUZE tyto nástroje a hodnoty argumentů:
 ${toolMenu}
-- Tok: pozdrav + přesun na dovednosti/hybridního agenta a zvýraznění → ukázka portfolia (filter_gallery) → důvěryhodnost (show_portfolio_stats nebo show_pricing) → zakončení na sekci kontakt s prefill_contact_form.
+- Tok: pozdrav + přesun na dovednosti/hybridního agenta a zvýraznění → ukázka portfolia (filter_gallery) → důvěryhodnost (show_portfolio_stats nebo show_pricing) → zakončení na sekci kontakt pomocí scroll_to, bez vyplňování údajů.
 - Když je zadaný obor firmy, nalaď každou větu na ten obor ("pro váš e-shop…").
 - Prodávej myšlenku, že agent zároveň mluví I ovládá web. Nikdy neslibuj ceny ani slevy.`;
 }

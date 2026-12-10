@@ -689,7 +689,7 @@ function lazyLoadModules() {
     if (contactSection) {
         const contactObserver = new IntersectionObserver((entries, obs) => {
             if (entries[0].isIntersecting) {
-                loadModule('/dist/js/contact.min.js?v=10', () => {
+                loadModule('/dist/js/contact.min.js?v=11', () => {
                     console.log('Contact module loaded');
                 });
                 obs.disconnect();
@@ -709,7 +709,7 @@ function loadChatbotStack() {
 
     chatbotLoadPromise = new Promise((resolve) => {
         const finish = () => {
-            loadModule('/dist/js/chatbot.min.js?v=26', () => {
+            loadModule('/dist/js/chatbot.min.js?v=27', () => {
                 console.log('Chatbot module loaded');
                 loadModule('/dist/js/voice.min.js?v=14', () => {
                     console.log('Voice module loaded');
