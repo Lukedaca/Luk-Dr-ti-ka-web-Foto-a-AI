@@ -36,6 +36,15 @@ export function isGeminiFallbackConfigured(readEnv = runtimeEnv) {
     && isGeminiComplianceVerified(readEnv);
 }
 
+export function canUseManagedChat(readEnv = runtimeEnv) {
+  if (readEnv('LUKAS_PROCESSING_MODE') !== 'managed' || !isGeminiFallbackConfigured(readEnv)) return false;
+  const tenant = createPersonalPortfolioTenantPolicy(readEnv);
+  return createPersonalPortfolioDataPolicy(readEnv).authorizeEgress({
+    tenantId: tenant.tenantId, audience: tenant.audience, processingMode: tenant.processingMode,
+    provider: GEMINI_PROVIDER_ID, purpose: 'managed-llm', dataClass: 'visitor-content',
+  }).allowed;
+}
+
 export function isGeminiVoiceConfigured(readEnv = runtimeEnv) {
   const voiceEnabled = parseFlag(readEnv('LUKAS_VOICE_ENABLED')) || parseFlag(readEnv('FRAMEMIND_VOICE_ENABLED'));
   const voiceProvider = readEnv('LUKAS_VOICE_PROVIDER') || readEnv('FRAMEMIND_VOICE_PROVIDER');
@@ -138,6 +147,7 @@ export function canUseGeminiTts(
   voiceActivated = true,
 ) {
   const tenant = createPersonalPortfolioTenantPolicy(readEnv);
+  if (tenant.processingMode !== 'managed' || !isGeminiVoiceConfigured(readEnv)) return false;
   if (!tenant.voice.enabled || tenant.voice.provider !== GEMINI_PROVIDER_ID) return false;
   const guard = new SpeechPrivacyGuard(createPersonalPortfolioDataPolicy(readEnv), tenant);
   return guard.authorizeTts(text, origin, voiceActivated).allowed;

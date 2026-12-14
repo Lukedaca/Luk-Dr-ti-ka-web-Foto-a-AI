@@ -25,10 +25,6 @@ export function detectCzechRegister(text, history) {
             return 'informal';
         }
     }
-    // Check short telegraphic queries ("cena webu", "kontakt", "zápasy")
-    if (words.length > 0 && words.length <= 3 && !text.includes('?')) {
-        return 'concise';
-    }
     // Carry over register from recent user history if current turn is neutral
     if (Array.isArray(history) && history.length > 0) {
         for (let i = history.length - 1; i >= Math.max(0, history.length - 3); i -= 1) {
@@ -37,16 +33,22 @@ export function detectCzechRegister(text, history) {
                 return prev;
         }
     }
-    return 'neutral';
+    return words.length > 0 && words.length <= 3 && !text.includes('?') ? 'concise' : 'neutral';
 }
-const DAY_RANGE_MAP = {
-    'po–pa': 'od pondělí do pátku',
-    'po-pa': 'od pondělí do pátku',
-    'po–ne': 'od pondělí do neděle',
-    'po-ne': 'od pondělí do neděle',
-    'so–ne': 'o víkendu',
-    'so-ne': 'o víkendu',
-};
+// Inflect the entire amount, never the trailing digit of a grouped number.
+function spokenQuantity(whole, number, unit) {
+    const n = Number(number.replace(/\s/g, '').replace(',', '.'));
+    if (!Number.isFinite(n))
+        return whole;
+    const forms = unit === 'Kč' ? ['koruna', 'koruny', 'korun'] :
+        unit === '%' ? ['procento', 'procenta', 'procent'] :
+            unit === 'EUR' ? ['euro', 'eura', 'eur'] : ['dolar', 'dolary', 'dolarů'];
+    if (number.includes(','))
+        return number + ' ' + (unit === 'Kč' ? 'koruny' :
+            unit === '%' ? 'procenta' : unit === 'EUR' ? 'eura' : 'dolaru');
+    const index = n === 1 ? 0 : n >= 2 && n <= 4 ? 1 : 2;
+    return number + ' ' + forms[index];
+}
 /**
  * Converts written Czech text into natural spoken Czech for TTS engines
  * without mutating the visual chat bubble text.
@@ -75,10 +77,13 @@ export function formatCzechSpeechProsody(text) {
         .replace(/(?<![\p{L}])apod\./giu, 'a podobně')
         .replace(/(?<![\p{L}])atd\./giu, 'a tak dále')
         .replace(/(?<![\p{L}])cca(?![\p{L}])/giu, 'zhruba')
-        .replace(/(?<![\p{L}])Kč(?![\p{L}])/gu, 'korun')
-        .replace(/(?<![\p{L}])EUR(?![\p{L}])/gu, 'eur')
-        .replace(/(?<![\p{L}])USD(?![\p{L}])/gu, 'dolarů')
-        .replace(/(\d+)\s*%/g, '$1 procent');
+        .replace(/(?<![\p{L}\d])(\d+(?:[ \u00a0\u202f]\d{3})*(?:,\d+)?)\s*(Kč|EUR|USD|%)(?![\p{L}\d])/gu, spokenQuantity)
+        .replace(/\b([01]?\d|2[0-3]):00(?![:\d])/g, (time, hour, offset, source) => {
+        if (!/\bv(?:e)?\s+$/i.test(source.slice(0, offset)))
+            return time;
+        const h = Number(hour);
+        return h + (h === 1 ? ' hodinu' : h >= 2 && h <= 4 ? ' hodiny' : ' hodin');
+    });
     return out.replace(/\s+/g, ' ').replace(/\s+([,.;?!])/g, '$1').trim();
 }
 const INTERRUPT_OPENERS = {

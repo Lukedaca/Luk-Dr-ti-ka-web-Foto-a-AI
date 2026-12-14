@@ -5,17 +5,13 @@
 
 const MAX_TEXT_LENGTH = 360;
 const TTS_SAMPLE_RATE = 24000;
-const TTS_CACHE_MAX = 80;
 const DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-lite-tts";
 const FALLBACK_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts";
 const GEMINI_VOICE_NAME = "Sulafat";
 const ALLOWED_PUBLIC_EMAILS = ["lukas.drsticka@gmail.com"];
 
-const audioCache = new Map();
-
 const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Cache-Control": "no-store",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
@@ -54,36 +50,10 @@ function getGeminiTtsModels() {
   return fallback && fallback !== primary ? [primary, fallback] : [primary];
 }
 
-function makeCacheKey(text, lang, voice) {
-  return [
-    "gemini",
-    voice || GEMINI_VOICE_NAME,
-    String(lang || "cs-CZ").toLowerCase(),
-    text,
-  ].join("::");
-}
-
-function getCachedAudio(key) {
-  if (!audioCache.has(key)) return null;
-  const value = audioCache.get(key);
-  audioCache.delete(key);
-  audioCache.set(key, value);
-  return value;
-}
-
-function setCachedAudio(key, value) {
-  audioCache.set(key, value);
-  while (audioCache.size > TTS_CACHE_MAX) {
-    const firstKey = audioCache.keys().next().value;
-    audioCache.delete(firstKey);
-  }
-}
-
 async function generateGeminiSpeechPayload(apiKey, text, lang) {
-  const { normalizeForSpeech } = await import("../../src/lib/speech-text.mjs");
   const { buildTtsPrompt, extractPcmFromBytes, audioLooksOverlong } = await import("../../src/lib/tts-guard.mjs");
   const locale = String(lang || "cs-CZ").trim();
-  const normalizedText = normalizeForSpeech(text, locale);
+  const normalizedText = text;
   const promptText = buildTtsPrompt(normalizedText, locale);
   const models = getGeminiTtsModels();
   let lastError = null;
@@ -110,10 +80,8 @@ async function generateGeminiSpeechPayload(apiKey, text, lang) {
     });
 
     if (!response.ok) {
-      const errText = await response.text().catch(() => "");
       const err = new Error(`Gemini TTS (${model}) failed: ${response.status}`);
       err.upstreamStatus = response.status;
-      err.upstreamBody = errText.slice(0, 300);
       lastError = err;
       continue;
     }
@@ -154,13 +122,7 @@ async function generateSpeechPayload({ apiKey, text, lang }) {
   if (!geminiKey) {
     throw new Error("GEMINI_API_KEY is not configured for Gemini TTS");
   }
-  const cacheKey = makeCacheKey(text, lang, GEMINI_VOICE_NAME);
-  const cached = getCachedAudio(cacheKey);
-  if (cached) return { ...cached, cached: true };
-
-  const speech = await generateGeminiSpeechPayload(geminiKey, text, lang);
-  setCachedAudio(cacheKey, speech);
-  return speech;
+  return generateGeminiSpeechPayload(geminiKey, text, lang);
 }
 
 async function handler(event) {
@@ -179,7 +141,6 @@ async function handler(event) {
       model: DEFAULT_GEMINI_TTS_MODEL,
       format: "pcm16",
       sampleRate: TTS_SAMPLE_RATE,
-      cacheSize: audioCache.size,
     });
   }
 
@@ -187,10 +148,9 @@ async function handler(event) {
     return jsonResponse(405, { error: "Method not allowed" });
   }
 
-  const candidateOrigin =
-    event.headers["origin"] || event.headers["referer"] || "";
-  const { isAllowedOrigin } = await import("./_lib/security.mjs");
-  if (!isAllowedOrigin(candidateOrigin)) {
+  const { verifyVoiceConsent } = await import("./_lib/voice-consent.mjs");
+  const activated = verifyVoiceConsent(event.headers?.origin, event.headers?.["x-framemind-voice-consent"]);
+  if (!activated) {
     return jsonResponse(403, { error: "forbidden" });
   }
 
@@ -223,14 +183,16 @@ async function handler(event) {
     });
   }
 
-  const text = cleanTextForSpeech(body.text);
-  const lang = typeof body.lang === "string" && body.lang.trim() ? body.lang.trim() : "cs-CZ";
+  const lang = /^en/i.test(body.lang) ? "en-US" : "cs-CZ";
+  const { normalizeForSpeech } = await import("../../src/lib/speech-text.mjs");
+  const text = normalizeForSpeech(cleanTextForSpeech(body.text), lang);
   if (!text) {
     return jsonResponse(400, { error: "Chybí text pro hlas." });
   }
 
   const { canUseGeminiTts } = await import("../../src/lib/tenant-policy.mjs");
-  if (!canUseGeminiTts(undefined, body.text, "visitor", true)) {
+  if (!canUseGeminiTts(undefined, body.text, "visitor", activated)
+      || !canUseGeminiTts(undefined, text, "visitor", activated)) {
     return jsonResponse(403, { error: "Hlasový výstup není povolen politikou zpracování dat." });
   }
 
@@ -245,7 +207,7 @@ async function handler(event) {
     const speech = await generateSpeechPayload({ apiKey, text, lang });
     return jsonResponse(200, speech);
   } catch (err) {
-    console.error("TTS function error:", err);
+    console.error("TTS failed", err?.upstreamStatus || 502);
     return jsonResponse(502, {
       error: "TTS se nepodařilo vygenerovat.",
       upstreamStatus: err?.upstreamStatus || null,

@@ -23,10 +23,10 @@ import {
   normalizeVisitorId,
   updateVisitorMemory,
 } from "./_lib/visitor-memory.mjs";
-import PORTFOLIO_DATA from "../../data/portfolio.json";
+import PORTFOLIO_DATA from "../../data/portfolio.json" with { type: "json" };
 import { createLukasEngine } from "../../src/config/lukas.mjs";
 import { SafetyShield } from "../../vendor/framemind-solution/dist/index.js";
-import { isGeminiFallbackConfigured } from "../../src/lib/tenant-policy.mjs";
+import { canUseManagedChat } from "../../src/lib/tenant-policy.mjs";
 import { isAiDisclosureQuestion, buildAiDisclosureReply } from "../../src/lib/ai-disclosure.mjs";
 import {
   scrubPii,
@@ -1294,9 +1294,9 @@ async function fetchGeminiNativeCompletion(payload, label) {
       lastResponse = new Response(errText, { status: response.status, statusText: response.statusText });
       lastResponse.agentProvider = "gemini-native";
       lastResponse.agentModel = model;
-      console.warn(`Gemini native ${label} non-ok:`, response.status, errText.slice(0, 500));
+      console.warn(`Gemini native ${label} non-ok:`, response.status);
     } catch (err) {
-      console.warn(`Gemini native ${label} fetch error:`, err?.message || err);
+      console.warn(`Gemini native ${label} fetch error`);
       lastResponse = new Response("", { status: 502 });
       lastResponse.agentProvider = "gemini-native";
       lastResponse.agentModel = model;
@@ -1326,7 +1326,7 @@ async function fetchGeminiNativeStream(payload, label) {
       },
     );
   } catch (err) {
-    console.warn(`Gemini native ${label} stream fetch error:`, err?.message || err);
+    console.warn(`Gemini native ${label} stream fetch error`);
     const r = new Response("", { status: 502 });
     r.agentProvider = "gemini-native";
     r.agentModel = model;
@@ -1335,7 +1335,7 @@ async function fetchGeminiNativeStream(payload, label) {
 
   if (!upstream.ok || !upstream.body) {
     const errText = await upstream.text().catch(() => "");
-    console.warn(`Gemini native ${label} stream non-ok:`, upstream.status, errText.slice(0, 500));
+    console.warn(`Gemini native ${label} stream non-ok:`, upstream.status);
     const r = new Response(errText, { status: upstream.status || 502, statusText: upstream.statusText });
     r.agentProvider = "gemini-native";
     r.agentModel = model;
@@ -1392,7 +1392,7 @@ async function fetchGeminiNativeStream(payload, label) {
           controller.enqueue(encoder.encode("data: [DONE]\n\n"));
           controller.close();
         } catch (err) {
-          console.warn(`Gemini native ${label} stream read error:`, err?.message || err);
+          console.warn(`Gemini native ${label} stream read error`);
           controller.error(err);
         }
       })();
@@ -1460,7 +1460,7 @@ async function requestInquiryRepair({ apiKey, mode, messages, memoryContext, bad
     const response = await fetchChatCompletion(apiKey, repairPayload, "repair");
 
     if (!response.ok) {
-      console.warn("LLM repair error:", response.status, await response.text().catch(() => ""));
+      console.warn("LLM repair error:", response.status);
       return "";
     }
 
@@ -1469,12 +1469,12 @@ async function requestInquiryRepair({ apiKey, mode, messages, memoryContext, bad
     if (!repaired) return "";
     const promiseCheck = validateAgentText(repaired);
     if (!promiseCheck.ok) {
-      console.warn("[blocked_text_repair]", promiseCheck);
+      console.warn("[blocked_text_repair]");
       return "";
     }
     return repaired.trim();
   } catch (err) {
-    console.error("LLM repair fetch error:", err);
+    console.error("LLM repair fetch error");
     return "";
   }
 }
@@ -1521,7 +1521,7 @@ async function requestSmallTalkRepair({ apiKey, mode, messages, badText }) {
     if (!promiseCheck.ok) return "";
     return repaired.trim();
   } catch (err) {
-    console.error("Small talk repair fetch error:", err);
+    console.error("Small talk repair fetch error");
     return "";
   }
 }
@@ -1577,7 +1577,7 @@ async function requestVisualActionAnswer({ apiKey, mode, messages, memoryContext
     if (!promiseCheck.ok) return "";
     return answer.trim();
   } catch (err) {
-    console.error("Visual action answer fetch error:", err);
+    console.error("Visual action answer fetch error");
     return "";
   }
 }
@@ -1620,11 +1620,9 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
     return { fullText: fastPath, actions: [] };
   }
 
-  // FrameMind Solution: lokální deterministický engine s řízeným Gemini fallbackem
-  // (stejně jako Viktorka). Gemini uvnitř FMS je fail-closed — pustí se jen
-  // s kompletním souhlasovým profilem v env (isGeminiFallbackConfigured).
-  const fmsFallbackEnabled = Boolean(apiKey) && isGeminiFallbackConfigured();
   const latestUserMessage = getLastUserMessage(messages);
+  const fmsFallbackEnabled = Boolean(apiKey) && canUseManagedChat()
+    && SafetyShield.isSafeForProvider(latestUserMessage);
   const localResponse = await createLukasEngine({
     geminiApiKey: fmsFallbackEnabled ? apiKey : undefined,
   }).respond({
@@ -1634,7 +1632,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
   });
   // Lokální odpověď, když ji FMS zná, když dotaz neprošel SafetyShieldem (osobní či
   // platební údaje nejdou ke Gemini), nebo když API klíč chybí (preview, výpadek).
-  if (localResponse.reason !== "unknown" || !apiKey || !SafetyShield.isSafeForProvider(latestUserMessage)) {
+  if (localResponse.reason !== "unknown" || !fmsFallbackEnabled) {
     await writeResolvedText(writer, encoder, localResponse.text, {
       mode,
       fastPath: true,
@@ -1647,9 +1645,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
 
   const providerFallback = buildInquiryProviderFallback(messages);
 
-  // Hranice k poskytovateli: z celé historie (i dřívějších zpráv) pryč e-maily a telefony.
-  // Parametr se přepisuje záměrně — všechna další volání Gemini níž (repair, visual
-  // action) tak dostanou už očištěné zprávy.
+  // Stejná hranice platí i pro následné opravy odpovědi a vizuální akce.
   messages = scrubMessagesForProvider(messages);
 
   const config = getModeConfig(mode);
@@ -1677,8 +1673,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
       llmModel = response.agentModel || llmModel;
       llmProvider = response.agentProvider || llmProvider;
       if (!response.ok) {
-        const errText = await response.text().catch(() => "");
-        console.error("LLM inquiry error:", response.status, errText);
+        console.error("LLM inquiry error:", response.status);
         if (providerFallback) {
           await writeResolvedText(writer, encoder, providerFallback, { mode, fallback: true, model: "provider-fallback", provider_status: response.status });
           return { fullText: providerFallback, actions: [] };
@@ -1688,7 +1683,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
         fullText = stripInlineFunctionTags(data?.choices?.[0]?.message?.content || "");
       }
     } catch (err) {
-      console.error("LLM inquiry fetch error:", err);
+      console.error("LLM inquiry fetch error");
       if (providerFallback) {
         await writeResolvedText(writer, encoder, providerFallback, { mode, fallback: true, model: "provider-fallback", provider_error: "fetch_error" });
         return { fullText: providerFallback, actions: [] };
@@ -1721,7 +1716,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
 
     const promiseCheck = validateAgentText(fullText);
     if (!promiseCheck.ok) {
-      console.warn("[blocked_text]", promiseCheck);
+      console.warn("[blocked_text]");
       const safeText = buildValidationFallbackText(promiseCheck);
       await writeResolvedText(writer, encoder, safeText, { mode, model: llmModel, provider: llmProvider, blocked: promiseCheck.reason || "blocked_text" });
       return { fullText: safeText, actions: [] };
@@ -1735,7 +1730,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
   try {
     response = await fetchChatCompletion(apiKey, payload, "stream");
   } catch (err) {
-    console.error("LLM fetch error:", err);
+    console.error("LLM fetch error");
     if (providerFallback) {
       await writeResolvedText(writer, encoder, providerFallback, { mode, fallback: true, model: "provider-fallback" });
       return { fullText: providerFallback, actions: [] };
@@ -1745,8 +1740,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
   }
 
   if (!response.ok || !response.body) {
-    const errText = await response.text().catch(() => "");
-    console.error("LLM stream error:", response.status, errText);
+    console.error("LLM stream error:", response.status);
     if (providerFallback) {
       await writeResolvedText(writer, encoder, providerFallback, { mode, fallback: true, model: "provider-fallback" });
       return { fullText: providerFallback, actions: [] };
@@ -1813,7 +1807,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
       await emitEvent(buffer);
     }
   } catch (err) {
-    console.error("LLM stream read error:", err);
+    console.error("LLM stream read error");
   }
 
   const visibleTail = streamFilter.flush();
@@ -1831,7 +1825,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
     const sanitized = sanitizeToolCalls(rawCalls);
     validatedActions = sanitized.actions.filter((action) => !CONTACT_WRITE_TOOLS.has(action.tool));
     if (sanitized.errors.length) {
-      console.warn("[tool-validator]", sanitized.errors);
+      console.warn("[tool-validator]");
     }
     for (const action of validatedActions) {
       const klass = classifyTool(action.tool);
@@ -1899,7 +1893,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
 
   const promiseCheck = validateAgentText(fullText);
   if (!promiseCheck.ok) {
-    console.warn("[blocked_text]", promiseCheck);
+    console.warn("[blocked_text]");
     const safeText = buildValidationFallbackText(promiseCheck, validatedActions);
     await writer.write(encoder.encode(JSON.stringify({ replace: safeText }) + "\n"));
     await writer.write(encoder.encode(JSON.stringify({ m: { action: null, actions: [], done: true, mode, model: response.agentModel || CHAT_MODEL, provider: response.agentProvider, blocked: promiseCheck.reason || "blocked_text" } }) + "\n"));
@@ -1929,7 +1923,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
 
 export default async (req) => {
   if (req.method === "OPTIONS") {
-    return new Response("", { status: 204, headers: corsHeaders });
+    return new Response(null, { status: 204, headers: corsHeaders });
   }
 
   if (req.method === "GET") {
@@ -1962,9 +1956,10 @@ export default async (req) => {
   try {
     body = await req.json();
   } catch (err) {
-    return jsonResponse(400, { error: "Invalid JSON: " + err.message });
+    return jsonResponse(400, { error: "Invalid JSON" });
   }
 
+  if (!body || typeof body !== "object") return jsonResponse(400, { error: "Expected an object" });
   const security = await runSecurityChecks(req, body, {
     requireTurnstile: REQUIRE_TURNSTILE,
     checkInjection: true,
@@ -2009,7 +2004,7 @@ export default async (req) => {
 
   const validRoles = new Set(["user", "assistant"]);
   for (const msg of messages) {
-    if (!validRoles.has(msg.role)) {
+    if (!msg || !validRoles.has(msg.role)) {
       return jsonResponse(400, { error: "Invalid message role" });
     }
     if (typeof msg.content !== "string" || msg.content.length > MAX_MSG_LENGTH) {
@@ -2017,17 +2012,19 @@ export default async (req) => {
     }
   }
 
-  messages = messages.map((m) => ({
-    role: m.role,
-    content: sanitizeInput(m.content, MAX_MSG_LENGTH),
-  }));
+  const current = messages.at(-1);
+  if (current.role !== "user" || !current.content.trim()) {
+    return jsonResponse(400, { error: "Expected a user message" });
+  }
+  // Kontrola před normalizací. Starší klienti mohou poslat historii, zahodíme ji.
+  const safeInput = SafetyShield.isSafeForProvider(current.content);
+  messages = [{ role: "user", content: sanitizeInput(current.content, MAX_MSG_LENGTH) }];
 
   const latestUserText = getLastUserMessage(messages);
 
   // 1. Transparentnost (EU AI Act čl. 50/1) běží před vším ostatním, deterministicky.
   if (isAiDisclosureQuestion(latestUserText)) {
-    const earlier = messages.slice(0, -1).filter((m) => m.role === "user");
-    return fixedTextResponse(buildAiDisclosureReply(latestUserText, earlier), mode, "ai-disclosure");
+    return fixedTextResponse(buildAiDisclosureReply(latestUserText, []), mode, "ai-disclosure");
   }
 
   // 2. Interní instrukce neřeší model — fixní odpověď, ze které nemá co uniknout.
@@ -2038,42 +2035,24 @@ export default async (req) => {
   const visitorId = normalizeVisitorId(body.visitor_id);
   const memoryConsent = body.memory_consent === true;
   let memoryContext = "";
-  let memoryActive = false;
-  if (visitorId && memoryConsent) {
+  if (visitorId && memoryConsent && safeInput && canUseManagedChat()) {
     try {
       const memory = await getVisitorMemory(visitorId);
-      memoryContext = buildMemoryContext(memory);
-      memoryActive = true;
+      const summary = buildMemoryContext(memory);
+      if (SafetyShield.isSafeForProvider(summary)) memoryContext = scrubPii(summary);
+      if (!req.signal.aborted) await updateVisitorMemory({ visitorId, messages, mode, existing: memory });
     } catch (err) {
-      console.warn("visitor memory load failed:", err);
-      memoryActive = true;
+      console.warn("Visitor memory unavailable");
     }
   }
-
-  const config = getModeConfig(mode);
-  const trimmed = messages.slice(-config.history);
 
   const encoder = new TextEncoder();
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter();
 
-  streamLLMResponse({ apiKey, mode, messages: trimmed, memoryContext, ip, writer, encoder })
-    .then(async (result) => {
-      if (memoryActive && result?.fullText) {
-        try {
-          await updateVisitorMemory({
-            visitorId,
-            messages: trimmed,
-            assistantText: result.fullText,
-            mode,
-          });
-        } catch (err) {
-          console.warn("visitor memory update failed:", err);
-        }
-      }
-    })
+  streamLLMResponse({ apiKey: safeInput ? apiKey : undefined, mode, messages, memoryContext, ip, writer, encoder })
     .catch((err) => {
-      console.error("Stream function error:", err);
+      console.error("Stream function error");
       writer.write(encoder.encode(JSON.stringify({ m: { action: null, error: true, mode } }) + "\n")).catch(() => {});
     })
     .finally(() => {

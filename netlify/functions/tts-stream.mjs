@@ -3,7 +3,7 @@
 // to the client as chunks arrive. Frontend plans chunks gapless into AudioContext.
 // Primary model: gemini-3.8-flash-lite-tts (fallback: gemini-3.8-flash-tts).
 
-import { isAllowedOrigin } from "./_lib/security.mjs";
+import { verifyVoiceConsent } from "./_lib/voice-consent.mjs";
 import { checkLimit } from "./_lib/limits.mjs";
 import { validateTtsRequestSecurity } from "../../src/lib/chat-privacy.mjs";
 import { cleanTextForSpeech as cleanSpeechText, normalizeForSpeech } from "../../src/lib/speech-text.mjs";
@@ -17,8 +17,7 @@ const GEMINI_VOICE_NAME = "Sulafat";
 const ALLOWED_PUBLIC_EMAILS = ["lukas.drsticka@gmail.com"];
 
 const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Cache-Control": "no-store",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -129,14 +128,16 @@ async function streamGeminiPcm(geminiKey, normalizedText, lang) {
 
 export default async (req) => {
   if (req.method === "OPTIONS") {
-    return new Response("", { status: 204, headers: corsHeaders });
+    return new Response(null, { status: 204, headers: corsHeaders });
   }
   if (req.method !== "POST") {
     return json(405, { error: "Method not allowed" });
   }
 
-  const origin = req.headers.get("origin") || req.headers.get("referer") || "";
-  if (!isAllowedOrigin(origin)) {
+  const origin = req.headers.get("origin");
+  const activated = origin === new URL(req.url).origin
+    && verifyVoiceConsent(origin, req.headers.get("x-framemind-voice-consent"));
+  if (!activated) {
     return json(403, { error: "forbidden" });
   }
 
@@ -167,12 +168,14 @@ export default async (req) => {
   }
 
   const text = cleanTextForSpeech(body && body.text);
-  const lang = typeof (body && body.lang) === "string" && body.lang.trim() ? body.lang.trim() : "cs-CZ";
+  const lang = /^en/i.test(body.lang) ? "en-US" : "cs-CZ";
   if (!text) {
     return json(400, { error: "Chybí text pro hlas." });
   }
 
-  if (!canUseGeminiTts(undefined, body.text, "visitor", true)) {
+  const normalizedText = normalizeForSpeech(text, lang);
+  if (!canUseGeminiTts(undefined, body.text, "visitor", activated)
+      || !canUseGeminiTts(undefined, normalizedText, "visitor", activated)) {
     return json(403, { error: "Hlasový výstup není povolen politikou zpracování dat." });
   }
 
@@ -181,6 +184,5 @@ export default async (req) => {
     return json(503, { error: "Gemini TTS hlas není nastavený. Nastav GEMINI_API_KEY." });
   }
 
-  const normalizedText = normalizeForSpeech(text, lang);
   return streamGeminiPcm(geminiKey, normalizedText, lang);
 };

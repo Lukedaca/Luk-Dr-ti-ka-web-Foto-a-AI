@@ -1,3 +1,5 @@
+import { canWriteField } from './ClickSafety.js';
+
 export interface ActionTransactionRecord {
   id: string;
   tool: string;
@@ -109,7 +111,7 @@ export function setFormFieldValueSafe(
   value: string,
   scope: Record<string, any> = globalThis as Record<string, any>,
 ): ActionVerificationResult {
-  if (!elem || typeof value !== 'string') {
+  if (!elem || typeof value !== 'string' || !canWriteField(elem)) {
     return { verified: false, reason: 'invalid-target-or-value' };
   }
   const win = scope?.window ?? (typeof globalThis.window !== 'undefined' ? globalThis.window : null);
@@ -117,6 +119,7 @@ export function setFormFieldValueSafe(
 
   try {
     if (typeof elem.focus === 'function') elem.focus();
+    if (!canWriteField(elem)) return { verified: false, reason: 'field-unavailable' };
     const proto =
       tag === 'TEXTAREA'
         ? win?.HTMLTextAreaElement?.prototype
@@ -203,6 +206,9 @@ export function verifyDomActionOutcome(
     }
   }
 
+  if (tool === 'switch_tab' || tool === 'open_accordion') {
+    return { verified: false, reason: 'state-unobservable' };
+  }
   return { verified: true, reason: 'element-connected' };
 }
 

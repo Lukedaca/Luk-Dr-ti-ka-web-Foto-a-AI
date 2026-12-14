@@ -26,7 +26,7 @@ export declare function classifyBargeIn(text: string): BargeInClassification;
  * Semantic End-of-Utterance (EOU) heuristic for natural "thought pauses".
  * Prevents cutting off a visitor who pauses mid-sentence ("Chci se zeptat na...").
  */
-export declare function evaluateEndOfUtterance(text: string): EndOfUtteranceEvaluation;
+export declare function evaluateEndOfUtterance(text: string, recentPauseMs?: number): EndOfUtteranceEvaluation;
 /**
  * Coordinates adaptive barge-in, interrupted turn memory, and pending DOM action cancellation.
  */
@@ -37,6 +37,7 @@ export declare class TurnTakingController {
     private sentences;
     private spokenIndex;
     private interruptedState;
+    private expiry?;
     constructor(coordinator?: Pick<PendingActionCoordinator, "cancel"> | undefined, onStopSpeech?: (() => void) | undefined);
     startSpeaking(sentences: string[]): void;
     markSentenceSpoken(index: number): void;

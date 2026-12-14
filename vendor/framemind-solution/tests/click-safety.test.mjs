@@ -24,6 +24,10 @@ function el(tagName, attrs = {}, textContent = '', parentElement = null) {
 test('ClickSafety: odesílací, souhlasová a platební tlačítka GhostPilot neklikne', () => {
   const form = el('form');
   const unsafe = [
+    el('button', { 'data-fm-action': 'nabor', type: 'submit' }, 'Odeslat přihlášku'),
+    el('button', { 'data-fm-action': 'cookies', type: 'button' }, 'Souhlasím'),
+    el('button', { role: 'tab', type: 'button' }, 'Zaplatit'),
+    el('button', { role: 'switch' }, 'Marketing'),
     el('button', { id: 'send', type: 'submit' }, 'Pokračovat'),
     el('button', { id: 'plain' }, 'Další', form), // bez type ve formuláři = submit
     el('input', { type: 'submit', value: 'Odeslat' }),
@@ -56,7 +60,7 @@ test('ClickSafety: záložky, akordeony, běžná tlačítka a výslovně povole
     el('button', { id: 'toggle', type: 'button', 'aria-expanded': 'false' }, 'Menu'),
     el('button', { type: 'button' }, 'Další', form), // type=button ve formuláři neodesílá
     el('a', { href: '/tym/57-muzi-a' }, 'Muži A'),
-    el('button', { 'data-fm-action': 'nabor', type: 'submit' }, 'Odeslat přihlášku'), // vlastník webu povolil
+    el('button', { 'data-fm-action': 'nabor', type: 'button' }, 'Zobrazit podrobnosti'),
   ];
   for (const node of safe) {
     assert.equal(isUnsafeAutonomousClick(node), false, `${node.tagName} ${node.textContent}`);

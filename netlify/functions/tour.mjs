@@ -7,6 +7,8 @@ import { SECTIONS, GALLERY_CATEGORIES, SERVICES } from "./_lib/tools.mjs";
 import { isAllowedOrigin } from "./_lib/security.mjs";
 import { checkLimit } from "./_lib/limits.mjs";
 import { scrubPii } from "../../src/lib/chat-privacy.mjs";
+import { canUseManagedChat } from "../../src/lib/tenant-policy.mjs";
+import { SafetyShield } from "../../vendor/framemind-solution/dist/index.js";
 
 const TOUR_MODEL = process.env.GEMINI_CHAT_MODEL || "gemini-3.8-flash";
 const HIGHLIGHT_TARGETS = ["pricing", "portfolio-grid", "contact-form", "skills-grid", "showreel"];
@@ -144,7 +146,7 @@ async function generateTour({ apiKey, lang, context }) {
     const errText = await response.text().catch(() => "");
     dbg.stage = "http_error";
     dbg.body = errText.slice(0, 400);
-    console.error("Tour gen error:", response.status, errText.slice(0, 300));
+    console.error("Tour gen error:", response.status);
     return { steps: null, dbg };
   }
 
@@ -157,7 +159,7 @@ async function generateTour({ apiKey, lang, context }) {
     parsed = JSON.parse(text);
   } catch (err) {
     dbg.stage = "parse_fail";
-    console.error("Tour JSON parse fail:", text.slice(0, 200));
+    console.error("Tour JSON parse failed");
     return { steps: null, dbg };
   }
   const steps = validateSteps(parsed?.steps, lang);
@@ -209,20 +211,15 @@ export default async (req) => {
     body && typeof body.context === "string" ? scrubPii(body.context.trim().slice(0, 160)) : "";
 
   const apiKey = getApiKey();
-  if (!apiKey) {
+  if (!apiKey || !canUseManagedChat() || (body?.context && !SafetyShield.isSafeForProvider(body.context))) {
     // Necháme frontend použít scripted fallback.
     return jsonResponse(200, { steps: null, source: "fallback", lang });
   }
 
-  const debug = body && body.debug === true;
   try {
-    const { steps, dbg } = await generateTour({ apiKey, lang, context });
-    if (!steps) {
-      return jsonResponse(200, { steps: null, source: "fallback", lang, ...(debug ? { dbg } : {}) });
-    }
-    return jsonResponse(200, { steps, source: "ai", lang, ...(debug ? { dbg } : {}) });
-  } catch (err) {
-    console.error("Tour function error:", err);
-    return jsonResponse(200, { steps: null, source: "fallback", lang, ...(debug ? { dbg: { stage: "exception", msg: String(err && err.message).slice(0, 200) } } : {}) });
+    const { steps } = await generateTour({ apiKey, lang, context });
+    return jsonResponse(200, { steps: steps || null, source: steps ? "ai" : "fallback", lang });
+  } catch {
+    return jsonResponse(200, { steps: null, source: "fallback", lang });
   }
 };

@@ -77,7 +77,7 @@ export class SafetyShield {
      * redacts: callers must deliberately generalize a non-personal fallback text.
      */
     static isSafeForProvider(text) {
-        const raw = String(text || '').trim();
+        const raw = String(text || '').normalize('NFKD').replace(/\p{M}|\p{Cf}/gu, '').trim();
         const matches = (pattern) => {
             pattern.lastIndex = 0;
             const found = pattern.test(raw);
@@ -85,6 +85,7 @@ export class SafetyShield {
             return found;
         };
         return Boolean(raw)
+            && !/\b\d{6}\s*\/\s*\d{3,4}\b|\b(?:diagno[sz]|zdravotni stav|jednorazovy kod|iban|otp)/i.test(raw)
             && !SECRET_LABEL_REGEX.test(raw)
             && !matches(EMAIL_REGEX)
             && !matches(PHONE_REGEX)

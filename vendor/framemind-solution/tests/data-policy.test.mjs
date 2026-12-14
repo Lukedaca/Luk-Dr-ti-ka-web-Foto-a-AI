@@ -70,6 +70,9 @@ test('managed voice needs explicit activation, correct region and SpeechPrivacyG
   assert.equal(guard.authorizeTts('Klubovy kontakt je na overene verejne strance.', 'verified-public-knowledge', true).allowed, true);
   // PII in verified-public-knowledge must also be denied!
   assert.equal(guard.authorizeTts('Odpoved: telefon 777 123 456', 'verified-public-knowledge', true).allowed, false);
+  for (const text of ['Rodné číslo', 'Zdravotní stav', 'Diagnóza', 'Jednorázový kód', '777\u200b123456']) {
+    assert.equal(guard.authorizeTts(text, 'verified-public-knowledge', true).allowed, false);
+  }
 });
 
 test('telemetry requires registered provider and excludes customer content', () => {

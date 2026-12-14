@@ -709,9 +709,9 @@ function loadChatbotStack() {
 
     chatbotLoadPromise = new Promise((resolve) => {
         const finish = () => {
-            loadModule('/dist/js/chatbot.min.js?v=27', () => {
+            loadModule('/dist/js/chatbot.min.js?v=28', () => {
                 console.log('Chatbot module loaded');
-                loadModule('/dist/js/voice.min.js?v=14', () => {
+                loadModule('/dist/js/voice.min.js?v=15', () => {
                     console.log('Voice module loaded');
                 });
                 resolve(window.aiChat || null);

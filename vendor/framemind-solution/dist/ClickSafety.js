@@ -3,9 +3,7 @@
 // GhostPilot kliká na hostitelské stránce bez potvrzení uživatele. Rozbalit akordeon,
 // přepnout záložku nebo otevřít menu je v pořádku; odeslat formulář, udělit souhlas,
 // zaplatit, smazat nebo se přihlásit za návštěvníka NIKDY. Na cizím webu nevíme, co
-// tlačítko dělá, proto platí výčet „co nesmí“ a výjimky jen pro prvky, které jsou
-// samy od sebe bezpečné (<details>, záložky), nebo které vlastník webu výslovně povolil
-// atributem `data-fm-action`.
+// tlačítko dělá. Ani označení vlastníkem webu nesmí přebít zákaz.
 //
 // Duck-typed (tagName/getAttribute/parentElement), aby fungovalo i v testech bez DOM.
 const COMMIT_WORDS_RE = new RegExp([
@@ -21,7 +19,22 @@ const COMMIT_WORDS_RE = new RegExp([
     'odebirat', 'subscribe', 'newsletter',
     'hlasovat', 'vote', 'rezerv', 'reserve', 'book',
 ].map((w) => `\\b${w}`).join('|'), 'i');
-const UNSAFE_INPUT_TYPES = new Set(['submit', 'image', 'reset', 'checkbox', 'radio', 'file']);
+export function canWriteField(el) {
+    var _a, _b;
+    const tag = (_a = el.tagName) === null || _a === void 0 ? void 0 : _a.toUpperCase();
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA')
+        return false;
+    if (el.isConnected === false || el.disabled || el.readOnly || ((_b = el.matches) === null || _b === void 0 ? void 0 : _b.call(el, ':disabled')))
+        return false;
+    if (attr(el, 'aria-disabled') === 'true' || attr(el, 'aria-readonly') === 'true')
+        return false;
+    const type = (attr(el, 'type') || el.type || 'text').toLowerCase();
+    if (tag === 'INPUT' && !['text', 'search', 'email', 'tel', 'url'].includes(type))
+        return false;
+    const hints = ['autocomplete', 'name', 'id', 'aria-label', 'placeholder']
+        .map(key => attr(el, key) || '').join(' ');
+    return !/(?:password|heslo|one.time|otp|passcode|credit.card|card.number|cc-|cvv|cvc|iban|\bpin\b|rodne.cislo|token)/i.test(fold(hints));
+}
 function fold(text) {
     return text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 }
@@ -57,18 +70,26 @@ function describe(el) {
  * přihlášení, telefonát, stažení…). Highlight a scroll na něj dál fungují.
  */
 export function isUnsafeAutonomousClick(el) {
+    var _a, _b;
     if (!el)
         return true;
     const tag = String(el.tagName || '').toUpperCase();
-    // Vlastník webu akci výslovně povolil.
-    if (attr(el, 'data-fm-action'))
-        return false;
+    if (el.isConnected === false || el.disabled || attr(el, 'aria-disabled') === 'true')
+        return true;
+    if (['LABEL', 'FORM', 'IFRAME'].includes(tag))
+        return true;
+    const role = (attr(el, 'role') || '').toLowerCase();
+    if (['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(role))
+        return true;
+    const control = (_b = (_a = el.parentElement) === null || _a === void 0 ? void 0 : _a.closest) === null || _b === void 0 ? void 0 : _b.call(_a, 'button, input, a, label, [role="button"], [role="checkbox"], [role="switch"], [role="radio"]');
+    if (control && control !== el && isUnsafeAutonomousClick(control))
+        return true;
     // Rozbalení <details> nic neodesílá (clickElement u nich jen nastaví `open`).
     if (tag === 'DETAILS' || tag === 'SUMMARY')
         return false;
     if (tag === 'INPUT') {
         const type = (attr(el, 'type') || 'text').toLowerCase();
-        if (UNSAFE_INPUT_TYPES.has(type))
+        if (type !== 'button')
             return true;
     }
     if (tag === 'BUTTON') {
@@ -76,19 +97,16 @@ export function isUnsafeAutonomousClick(el) {
         if (type === 'submit' || type === 'reset')
             return true;
         // <button> bez type uvnitř formuláře je výchozí submit.
-        if (!type && insideForm(el))
+        if (type !== 'button' && insideForm(el))
             return true;
     }
     if (tag === 'A') {
         const href = (attr(el, 'href') || '').trim().toLowerCase();
-        if (/^(?:tel|mailto|sms|javascript):/.test(href))
+        if (/^[a-z][a-z0-9+.-]*:/i.test(href.replace(/\s/g, '')) && !/^https?:/.test(href))
             return true;
         if (attr(el, 'download') !== null)
             return true;
     }
-    // Záložka jen přepíná zobrazení.
-    if ((attr(el, 'role') || '').toLowerCase() === 'tab')
-        return false;
     return COMMIT_WORDS_RE.test(describe(el));
 }
 //# sourceMappingURL=ClickSafety.js.map

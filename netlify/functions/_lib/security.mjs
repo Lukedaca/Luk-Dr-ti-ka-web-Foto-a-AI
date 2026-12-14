@@ -46,10 +46,12 @@ const PROMPT_INJECTION_PATTERNS = [
 // Pure origin allowlist check — usable from both Web Request handlers and
 // legacy `event.headers` handlers (CJS functions).
 function isAllowedOrigin(candidate) {
-  if (!candidate) return false;
-  if (ALLOWED_ORIGINS.some((allowed) => candidate.startsWith(allowed))) return true;
-  if (ALLOWED_DEV_PATTERNS.some((re) => re.test(candidate))) return true;
-  return false;
+  try {
+    const { origin } = new URL(candidate);
+    return ALLOWED_ORIGINS.includes(origin) || ALLOWED_DEV_PATTERNS.some((re) => re.test(origin));
+  } catch {
+    return false;
+  }
 }
 
 function checkOrigin(req) {
@@ -58,10 +60,8 @@ function checkOrigin(req) {
   const candidate = origin || referer;
   if (!candidate) return { ok: false, reason: "missing_origin" };
 
-  if (ALLOWED_ORIGINS.some((allowed) => candidate.startsWith(allowed))) {
-    return { ok: true };
-  }
-  if (ALLOWED_DEV_PATTERNS.some((re) => re.test(candidate))) {
+  if (isAllowedOrigin(candidate)) {
+    return ALLOWED_ORIGINS.includes(new URL(candidate).origin) ? { ok: true } : { ok: true, dev: true };
     return { ok: true, dev: true };
   }
   return { ok: false, reason: "origin_not_allowed", origin: candidate };

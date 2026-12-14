@@ -1,5 +1,5 @@
 import type { ResolvedAction } from './types.js';
-import { isUnsafeAutonomousClick } from './ClickSafety.js';
+import { canWriteField, isUnsafeAutonomousClick } from './ClickSafety.js';
 import {
   ActionTransactionLog,
   querySelectorDeep,
@@ -24,6 +24,7 @@ export interface ScrollOptions {
 }
 
 export interface ClickOptions {
+  expected?: 'open_accordion' | 'switch_tab' | 'click_element';
   scroll?: boolean;
   highlight?: boolean;
   pulseClass?: string;
@@ -243,6 +244,7 @@ export interface ActionChainStep {
 }
 
 export interface ActionChainOptions {
+  onFailed?: (index: number) => void;
   defaultStepDelayMs?: number;
   defaultSettleMs?: number;
   scope?: Record<string, any>;
@@ -262,6 +264,18 @@ export interface CrossPageActionPayload {
 
 export const CROSS_PAGE_ACTION_STORAGE_KEY = 'framemind:pending_dom_action:v1';
 const DEFAULT_CROSS_PAGE_TTL_MS = 15000;
+// Cross-page storage is limited to a short-lived visual pointer. Never carry
+// speech, form content, arbitrary action arguments or URL parameters.
+function visualPointer(input: CrossPageActionPayload): CrossPageActionPayload | null {
+  const { action, targetPath, createdAt, ttlMs = DEFAULT_CROSS_PAGE_TTL_MS } = input;
+  const target = action?.args?.target;
+  if (action?.tool !== 'highlight_element' || typeof target !== 'string'
+    || !/^#?[A-Za-z][\w-]{0,95}$/.test(target)
+    || typeof targetPath !== 'string' || !/^\/(?!\/)[\w/-]{0,180}$/.test(targetPath)
+    || !Number.isSafeInteger(createdAt) || !Number.isSafeInteger(ttlMs)
+    || ttlMs <= 0 || ttlMs > DEFAULT_CROSS_PAGE_TTL_MS) return null;
+  return { targetPath, createdAt, ttlMs, action: { id: 'handoff', tool: 'highlight_element', args: { target } } };
+}
 const DEFAULT_INTERRUPT_EVENTS = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
 const DEFAULT_IGNORE_SELECTOR = '[data-chat-panel], #chatbot-tour-hud, .chatbot-tour-overlay, #chatbot-ghost-cursor, [data-fm-agent-ui]';
 
@@ -335,6 +349,7 @@ export class InPageActionDispatcher {
   private activeComparison: ComparativeHandle | null = null;
   private compareTimer: any = null;
   private interruptWatcher = new InterruptWatcher();
+  private chainId = 0;
 
   private getDocument(scope: Record<string, any> = globalThis as Record<string, any>): Document | null {
     if (typeof scope.document !== 'undefined') return scope.document as Document;
@@ -409,7 +424,7 @@ export class InPageActionDispatcher {
               doc.querySelector(`[data-tab="${id}"]`) ??
               doc.querySelector(`[data-tab-target="#${id}"]`);
           } catch {}
-          if (controller) {
+          if (controller && !isUnsafeAutonomousClick(controller)) {
             const ctrlRole = (typeof controller.getAttribute === 'function' ? controller.getAttribute('role') : null) || '';
             pendingSteps.unshift({
               kind: ctrlRole === 'tab' ? 'tabpanel' : 'accordion',
@@ -426,24 +441,14 @@ export class InPageActionDispatcher {
       if (step.kind === 'details') {
         (step.container as HTMLDetailsElement).open = true;
       } else {
+        if (isUnsafeAutonomousClick(step.trigger)) break;
+        // The page owns visibility and ARIA state. Never manufacture evidence.
         try {
-          if (typeof (step.trigger as HTMLElement).click === 'function') {
+          if (step.trigger.getAttribute('aria-selected') !== 'true'
+            && step.trigger.getAttribute('aria-expanded') !== 'true') {
             (step.trigger as HTMLElement).click();
           }
-        } catch {}
-        try {
-          if (typeof step.container.removeAttribute === 'function') {
-            step.container.removeAttribute('hidden');
-          }
-          if (typeof step.container.setAttribute === 'function' && step.container.getAttribute('aria-hidden') === 'true') {
-            step.container.setAttribute('aria-hidden', 'false');
-          }
-          step.container.classList?.remove?.('hidden');
-          if (typeof step.trigger.setAttribute === 'function') {
-            if (step.kind === 'tabpanel') step.trigger.setAttribute('aria-selected', 'true');
-            step.trigger.setAttribute('aria-expanded', 'true');
-          }
-        } catch {}
+        } catch { break; }
       }
       this.dispatchCustomEvent('framemind:unfold', { kind: step.kind }, step.container, scope);
     }
@@ -554,9 +559,15 @@ export class InPageActionDispatcher {
     const tagName = (elem.tagName || '').toUpperCase();
     const detailsParent = tagName === 'DETAILS'
       ? (elem as HTMLDetailsElement)
-      : (typeof elem.closest === 'function' ? (elem.closest('details') as HTMLDetailsElement | null) : null);
+      : (tagName === 'SUMMARY' ? elem.closest?.('details') : null);
     const prevOpen = detailsParent ? Boolean(detailsParent.open) : undefined;
     const prevExpanded = typeof elem.getAttribute === 'function' ? elem.getAttribute('aria-expanded') : null;
+    const tool = options.expected ?? 'click_element';
+    const selected = elem.getAttribute?.('aria-selected');
+    if (tool === 'switch_tab' && selected == null) return false;
+    if (tool === 'open_accordion' && !detailsParent && prevExpanded === null) return false;
+    if ((tool === 'switch_tab' && selected === 'true')
+      || (tool === 'open_accordion' && (prevOpen || prevExpanded === 'true'))) return true;
 
     if (options.autoUnfold !== false) {
       this.unfoldAncestors(elem, scope);
@@ -566,26 +577,25 @@ export class InPageActionDispatcher {
       elem.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
 
+    if (isUnsafeAutonomousClick(elem)) return false;
     if (detailsParent) {
       detailsParent.open = true;
     } else if (typeof elem.click === 'function') {
       elem.click();
     } else {
-      this.dispatchCustomEvent('click', {}, elem, scope);
+      return false;
     }
 
-    const verification = verifyDomActionOutcome(detailsParent ? 'open_accordion' : 'click_element', elem);
+    const outcome = detailsParent ? 'open_accordion' : tool;
+    const verification = verifyDomActionOutcome(outcome, elem);
+    if (!verification.verified) return false;
     this.transactions.record({
-      tool: detailsParent ? 'open_accordion' : 'click_element',
+      tool: outcome,
       verified: verification.verified,
       reason: verification.reason,
       undo: () => {
         if (detailsParent && typeof prevOpen === 'boolean') {
           detailsParent.open = prevOpen;
-          return true;
-        }
-        if (prevExpanded !== null && typeof elem.setAttribute === 'function') {
-          elem.setAttribute('aria-expanded', prevExpanded);
           return true;
         }
         return false;
@@ -610,7 +620,7 @@ export class InPageActionDispatcher {
     scope?: Record<string, any>,
   ): boolean {
     const elem = this.findTargetElement(target, scope) as HTMLInputElement | HTMLTextAreaElement | null;
-    if (!elem || typeof value !== 'string') return false;
+    if (!elem || typeof value !== 'string' || !canWriteField(elem)) return false;
 
     if (options.autoUnfold !== false) {
       this.unfoldAncestors(elem, scope);
@@ -627,11 +637,12 @@ export class InPageActionDispatcher {
     }
 
     const verification = verifyDomActionOutcome('fill_field', elem, { value });
+    if (!verification.verified) return false;
     this.transactions.record({
       tool: 'fill_field',
       verified: verification.verified,
       reason: verification.reason,
-      undo: () => setFormFieldValueSafe(elem, previousValue, scope).verified,
+      undo: () => elem.value === value && setFormFieldValueSafe(elem, previousValue, scope).verified,
     });
 
     if (options.highlight !== false) {
@@ -1430,12 +1441,12 @@ export class InPageActionDispatcher {
       case 'open_accordion': {
         const selector = action.args.selector || action.args.target || action.args.id;
         if (!selector) return false;
-        return this.clickElement(selector, {}, scope);
+        return this.clickElement(selector, { expected: action.tool }, scope);
       }
       case 'fill_field': {
         const selector = action.args.selector || action.args.target || action.args.id || action.args.field;
-        const value = action.args.value ?? '';
-        if (!selector) return false;
+        const value = action.args.value;
+        if (!selector || typeof value !== 'string') return false;
         return this.fillField(selector, value, {}, scope);
       }
       case 'highlight_range': {
@@ -1478,10 +1489,11 @@ export class InPageActionDispatcher {
 
     const defaultStepDelayMs = options.defaultStepDelayMs ?? 320;
     const defaultSettleMs = options.defaultSettleMs ?? 420;
+    const id = this.chainId;
     let cancelled = false;
 
     const cancelAll = () => {
-      if (cancelled) return;
+      if (cancelled || id !== this.chainId) return;
       cancelled = true;
       for (const timer of this.chainTimers) {
         clearTimeout(timer);
@@ -1502,44 +1514,61 @@ export class InPageActionDispatcher {
       watcherOpts,
     );
 
-    let cumulativeDelay = 0;
-    steps.forEach((step, index) => {
+    const schedule = (index: number) => {
+      const step = steps[index];
+      if (!step || cancelled || id !== this.chainId) return;
       const stepDelay = index === 0 ? (step.delayMs ?? 0) : (step.delayMs ?? defaultStepDelayMs);
-      cumulativeDelay += stepDelay;
 
       const execTimer = setTimeout(() => {
         this.chainTimers.delete(execTimer);
-        if (cancelled) return;
-        const target = this.resolveActionTarget(step.action, options.scope);
+        if (cancelled || id !== this.chainId) return;
+        let target: Element | null;
+        try {
+          target = this.resolveActionTarget(step.action, options.scope);
+          if (!this.dispatchAction(step.action, options.scope)) {
+            cancelAll();
+            options.onFailed?.(index);
+            return;
+          }
+        } catch {
+          cancelAll();
+          options.onFailed?.(index);
+          return;
+        }
+        if (cancelled || id !== this.chainId) return;
         options.onStep?.(step, target, index);
-        this.dispatchAction(step.action, options.scope);
+        if (cancelled || id !== this.chainId) return;
 
         if (target && options.onPointTarget) {
           const settle = step.settleMs ?? defaultSettleMs;
           const pointTimer = setTimeout(() => {
             this.chainTimers.delete(pointTimer);
-            if (cancelled) return;
+            if (cancelled || id !== this.chainId || target.isConnected === false) return;
             options.onPointTarget?.(target, step, index);
           }, settle);
           this.chainTimers.add(pointTimer);
         }
 
-        if (index === steps.length - 1) {
+        if (index + 1 < steps.length) {
+          schedule(index + 1);
+        } else {
           const disarmTimer = setTimeout(() => {
             this.chainTimers.delete(disarmTimer);
             this.interruptWatcher.disarm(options.scope);
           }, (step.settleMs ?? defaultSettleMs) + 250);
           this.chainTimers.add(disarmTimer);
         }
-      }, cumulativeDelay);
+      }, stepDelay);
 
       this.chainTimers.add(execTimer);
-    });
+    };
+    schedule(0);
 
     return { cancel: cancelAll };
   }
 
   cancelActionChain(scope?: Record<string, any>): void {
+    this.chainId++;
     for (const timer of this.chainTimers) {
       clearTimeout(timer);
     }
@@ -1561,7 +1590,10 @@ export class InPageActionDispatcher {
         ...(payload.targetPath !== undefined ? { targetPath: payload.targetPath } : {}),
         ...(payload.caption !== undefined ? { caption: payload.caption } : {}),
       };
-      storage.setItem(CROSS_PAGE_ACTION_STORAGE_KEY, JSON.stringify(record));
+      const pointer = visualPointer(record);
+      storage.removeItem(CROSS_PAGE_ACTION_STORAGE_KEY);
+      if (!pointer) return false;
+      storage.setItem(CROSS_PAGE_ACTION_STORAGE_KEY, JSON.stringify(pointer));
       return true;
     } catch {
       return false;
@@ -1578,13 +1610,13 @@ export class InPageActionDispatcher {
     try {
       const raw = storage.getItem(CROSS_PAGE_ACTION_STORAGE_KEY);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as CrossPageActionPayload;
-      if (!parsed || typeof parsed !== 'object' || !parsed.action?.tool) {
+      const parsed = visualPointer(JSON.parse(raw));
+      if (!parsed || !currentPathname || parsed.createdAt > now) {
         storage.removeItem(CROSS_PAGE_ACTION_STORAGE_KEY);
         return null;
       }
       const ttl = parsed.ttlMs ?? DEFAULT_CROSS_PAGE_TTL_MS;
-      if (typeof parsed.createdAt === 'number' && now - parsed.createdAt > ttl) {
+      if (now - parsed.createdAt >= ttl) {
         storage.removeItem(CROSS_PAGE_ACTION_STORAGE_KEY);
         return null;
       }
@@ -1620,6 +1652,7 @@ export class InPageActionDispatcher {
   }
 
   cleanup(scope?: Record<string, any>): void {
+    this.transactions.clear();
     this.cancelActionChain(scope);
     for (const [elem, timer] of this.activeTimers) {
       clearTimeout(timer);

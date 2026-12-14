@@ -1,5 +1,6 @@
 import type { DataPolicy } from './DataPolicy.js';
 import { SpeechPrivacyGuard } from './SpeechPrivacyGuard.js';
+import { formatCzechSpeechProsody } from './CzechConversationEngine.js';
 import type {
   SpeechToTextProvider,
   SpeechToTextRequest,
@@ -102,13 +103,18 @@ export class FrameMindVoiceAdapter implements SpeechToTextProvider, TextToSpeech
     if (!voice || !/^[a-zA-Z0-9_-]{1,64}$/.test(voice) || (request.voice && request.voice !== voice)) {
       throw new Error('Voice is not configured for this locale');
     }
-    const decision = new SpeechPrivacyGuard(this.dataPolicy, this.tenant)
-      .authorizeTts(text, origin, request.voiceActivated === true);
+    const guard = new SpeechPrivacyGuard(this.dataPolicy, this.tenant);
+    const decision = guard.authorizeTts(text, origin, true);
     if (!decision.allowed) throw new Error('Voice synthesis denied: ' + decision.reason);
+    const spoken = request.locale === 'cs-CZ' ? formatCzechSpeechProsody(text) : text;
+    if (!spoken || spoken.length > MAX_TEXT_CHARS) throw new Error('Invalid speech text');
+    if (spoken !== text && !guard.authorizeTts(spoken, origin, true).allowed) {
+      throw new Error('Voice synthesis denied after normalization');
+    }
     const { bytes, contentType } = await this.request('v1/synthesize', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text, locale: request.locale, voice }),
+      body: JSON.stringify({ text: spoken, locale: request.locale, voice }),
     }, MAX_SPEECH_BYTES, request.signal);
     if (contentType !== 'audio/wav' && contentType !== 'audio/mpeg') throw new Error('Invalid voice audio response');
     if (!bytes.byteLength) throw new Error('Empty voice audio response');
