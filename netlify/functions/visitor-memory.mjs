@@ -4,7 +4,6 @@ import { runSecurityChecks } from "./_lib/security.mjs";
 import { deleteVisitorMemory, getVisitorMemory, normalizeVisitorId } from "./_lib/visitor-memory.mjs";
 
 const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "Content-Type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
@@ -22,7 +21,7 @@ function jsonResponse(status, body) {
 
 export default async (req) => {
   if (req.method === "OPTIONS") {
-    return new Response("", { status: 204, headers: corsHeaders });
+    return new Response(null, { status: 204, headers: corsHeaders });
   }
 
   if (req.method !== "POST") {
@@ -52,7 +51,7 @@ export default async (req) => {
 
   const action = typeof body.action === "string" ? body.action : "";
   if (action === "delete") {
-    await deleteVisitorMemory(visitorId);
+    if (!await deleteVisitorMemory(visitorId)) return jsonResponse(503, { ok: false, deleted: false });
     return jsonResponse(200, { ok: true, deleted: true });
   }
 

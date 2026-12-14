@@ -1,3 +1,4 @@
+import { canWriteField } from './ClickSafety.js';
 /**
  * Bounded, PII-free transaction stack for reversible GhostPilot 3.0 DOM actions.
  * Never stores visitor text or secret values in history summaries.
@@ -77,7 +78,7 @@ export class ActionTransactionLog {
  */
 export function setFormFieldValueSafe(elem, value, scope = globalThis) {
     var _a, _b, _c, _d, _e;
-    if (!elem || typeof value !== 'string') {
+    if (!elem || typeof value !== 'string' || !canWriteField(elem)) {
         return { verified: false, reason: 'invalid-target-or-value' };
     }
     const win = (_a = scope === null || scope === void 0 ? void 0 : scope.window) !== null && _a !== void 0 ? _a : (typeof globalThis.window !== 'undefined' ? globalThis.window : null);
@@ -85,6 +86,8 @@ export function setFormFieldValueSafe(elem, value, scope = globalThis) {
     try {
         if (typeof elem.focus === 'function')
             elem.focus();
+        if (!canWriteField(elem))
+            return { verified: false, reason: 'field-unavailable' };
         const proto = tag === 'TEXTAREA'
             ? (_b = win === null || win === void 0 ? void 0 : win.HTMLTextAreaElement) === null || _b === void 0 ? void 0 : _b.prototype
             : (_c = win === null || win === void 0 ? void 0 : win.HTMLInputElement) === null || _c === void 0 ? void 0 : _c.prototype;
@@ -162,6 +165,9 @@ export function verifyDomActionOutcome(tool, elem, expected) {
                 ? { verified: true, reason: 'tab-selected-verified' }
                 : { verified: false, reason: 'tab-not-selected' };
         }
+    }
+    if (tool === 'switch_tab' || tool === 'open_accordion') {
+        return { verified: false, reason: 'state-unobservable' };
     }
     return { verified: true, reason: 'element-connected' };
 }

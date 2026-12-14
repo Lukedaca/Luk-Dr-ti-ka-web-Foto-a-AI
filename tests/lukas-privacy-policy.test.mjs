@@ -124,7 +124,7 @@ test('VisitorMemory: ID normalization, TTL, and contact data redaction', () => {
   assert.equal(normalizeVisitorId('invalid id with spaces!'), '');
   assert.equal(normalizeVisitorId('short'), '');
 
-  // Summary generation with contact redaction
+  // The saved summary is a fixed topic, never a redacted transcript.
   const messages = [
     { role: 'user', content: 'Dobrý den, chci nafotit zápas. Můj email je jan.novak@seznam.cz a tel 777 123 456.' },
     { role: 'assistant', content: 'Rád nafotím zápas! Napište mi přes formulář.' },
@@ -135,8 +135,8 @@ test('VisitorMemory: ID normalization, TTL, and contact data redaction', () => {
     mode: 'talk',
   });
 
-  assert.match(summary, /\[email\]/);
-  assert.match(summary, /\[telefon\]/);
+  assert.equal(summary, 'Sportovní focení');
+  assert.equal(buildMemoryContext({summary:'Old private message'}), '');
   assert.ok(!summary.includes('jan.novak@seznam.cz'));
   assert.ok(!summary.includes('777 123 456'));
 

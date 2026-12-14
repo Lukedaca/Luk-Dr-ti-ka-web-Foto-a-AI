@@ -4,6 +4,8 @@
 import corePackage from "../../vendor/framemind-solution/package.json" with { type: "json" };
 import {
   createPersonalPortfolioTenantPolicy,
+  canUseManagedChat,
+  canUseGeminiTts,
   createPersonalPortfolioProviderRegister,
 } from "./_lib/tenant-policy.mjs";
 
@@ -15,7 +17,7 @@ const corsHeaders = {
 
 export default async (req) => {
   if (req.method === "OPTIONS") {
-    return new Response("", { status: 204, headers: corsHeaders });
+    return new Response(null, { status: 204, headers: corsHeaders });
   }
 
   const tenant = createPersonalPortfolioTenantPolicy();
@@ -27,16 +29,22 @@ export default async (req) => {
       tenantId: tenant.tenantId,
       domain: tenant.domain,
       processingMode: tenant.processingMode,
+      chatFallback: { active: canUseManagedChat() && Boolean(
+        process.env.GEMMA_API_KEY || process.env.Gemma_API_Key || process.env.Gemma_Key ||
+        process.env.GEMINI_API_KEY || process.env.Gemini || process.env.GEMINI
+      ) },
       dataMode: tenant.dataMode,
       visitorMemory: {
-        enabled: tenant.retention.visitorMemory,
+        enabled: tenant.retention.visitorMemory && canUseManagedChat() &&
+          Boolean(process.env.UPSTASH_REDIS_URL && process.env.UPSTASH_REDIS_TOKEN),
         ttlDays: 180,
         consentRequired: true,
         optInOnly: true,
-        redaction: "automatic-pii-scrub",
+        redaction: "fixed-topic-only",
       },
       voice: {
-        enabled: tenant.voice.enabled,
+        enabled: canUseGeminiTts() && Boolean(process.env.GEMINI_API_KEY?.trim()) &&
+          (process.env.FRAMEMIND_VOICE_CONSENT_SECRET?.trim().length || 0) >= 32,
         mode: tenant.voice.mode,
         provider: tenant.voice.provider || "local",
         locales: tenant.voice.locales,

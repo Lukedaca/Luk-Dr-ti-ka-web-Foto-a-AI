@@ -29,6 +29,7 @@ export interface AgentCapability {
 export interface AgentProfile {
   id: string;
   name: string;
+  organization?: string;
   domain: AgentDomainType;
   version: string;
   locale?: string;

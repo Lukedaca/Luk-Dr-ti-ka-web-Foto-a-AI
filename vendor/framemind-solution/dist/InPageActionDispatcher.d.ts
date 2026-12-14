@@ -14,6 +14,7 @@ export interface ScrollOptions {
     offset?: number;
 }
 export interface ClickOptions {
+    expected?: 'open_accordion' | 'switch_tab' | 'click_element';
     scroll?: boolean;
     highlight?: boolean;
     pulseClass?: string;
@@ -169,6 +170,7 @@ export interface ActionChainStep {
     caption?: string;
 }
 export interface ActionChainOptions {
+    onFailed?: (index: number) => void;
     defaultStepDelayMs?: number;
     defaultSettleMs?: number;
     scope?: Record<string, any>;
@@ -206,6 +208,7 @@ export declare class InPageActionDispatcher {
     private activeComparison;
     private compareTimer;
     private interruptWatcher;
+    private chainId;
     private getDocument;
     private getWindow;
     private getSessionStorage;

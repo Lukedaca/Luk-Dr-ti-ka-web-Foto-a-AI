@@ -59,6 +59,17 @@ test('voice adapter sends activated, tenant-scoped TTS and STT to its configured
   assert.equal(calls[1].init.headers.get('x-framemind-locale'), 'cs-CZ');
 });
 
+test('Czech speech is normalized only after privacy checks, protected content never reaches transport', async () => {
+  const { adapter, calls } = fixture();
+  const request = { locale: 'cs-CZ', voiceActivated: true, origin: 'verified-public-knowledge' };
+  for (const text of ['https://example.test/777123456', 'Rodné číslo 000101/0000', 'api_key abc', 'a@b.test']) {
+    await assert.rejects(adapter.synthesize({ ...request, text }));
+  }
+  assert.equal(calls.length, 0);
+  await adapter.synthesize({ ...request, text: 'Cena 2 Kč, začátek v 15:00.' });
+  assert.equal(JSON.parse(calls[0].init.body).text, 'Cena 2 koruny, začátek v 15 hodin.');
+});
+
 test('voice adapter fails closed before any network request', async () => {
   const { adapter, calls } = fixture();
   await assert.rejects(adapter.synthesize({ text: 'Dobrý den', locale: 'cs-CZ' }), /voice-not-activated/);

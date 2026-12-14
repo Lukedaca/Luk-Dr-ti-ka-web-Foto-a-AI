@@ -17,6 +17,38 @@ import {
 const NOW = new Date('2026-11-27T12:00:00Z');
 const FUTURE = '2027-06-01T00:00:00Z';
 
+test('Czech follow-ups preserve address, inflect amounts and wait for an unfinished thought', () => {
+  assert.equal(detectCzechRegister('a cena', ['Dobrý den']), 'formal');
+  assert.equal(detectCzechRegister('a cena', ['Ahoj']), 'informal');
+  assert.equal(formatCzechSpeechProsody('1 Kč, 2 Kč, 5 Kč, 20 001 Kč, 1,5 % v 17:00'),
+    '1 koruna, 2 koruny, 5 korun, 20 001 korun, 1,5 procenta v 17 hodin');
+  assert.equal(evaluateEndOfUtterance('Chtěl bych').complete, false);
+  assert.equal(evaluateEndOfUtterance('ne').recommendedWaitMs, 0);
+  assert.ok(evaluateEndOfUtterance('cena webu', 600).recommendedWaitMs >
+    evaluateEndOfUtterance('cena webu', 250).recommendedWaitMs);
+});
+
+test('Speech resume expires, never treats negation or a new topic as permission', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ctrl = new TurnTakingController();
+  for (const text of ['nepokračuj dál', 'stop, pokračuj', 'další zápas', 'ne, pokračuj jindy']) {
+    assert.equal(classifyBargeIn(text), 'interrupt');
+  }
+  ctrl.startSpeaking(['done', 'next']);
+  ctrl.markSentenceSpoken(0);
+  assert.deepEqual(ctrl.interruptNow(1).sentences, ['next']);
+  t.mock.timers.tick(30000);
+  assert.equal(ctrl.getInterruptedState(), null);
+  ctrl.startSpeaking(['next']);
+  ctrl.handleUserUtterance('stop');
+  assert.equal(ctrl.handleUserUtterance('pokračuj').action, 'process-normal');
+  ctrl.startSpeaking(['old']);
+  ctrl.interruptNow();
+  ctrl.startSpeaking(['new']);
+  ctrl.finishSpeaking();
+  assert.equal(ctrl.getInterruptedState(), null);
+});
+
 test('3.8.0 TurnTakingController: distinguishes backchannels from real interruptions and supports resume', () => {
   assert.equal(classifyBargeIn('jo'), 'backchannel');
   assert.equal(classifyBargeIn('jasně'), 'backchannel');

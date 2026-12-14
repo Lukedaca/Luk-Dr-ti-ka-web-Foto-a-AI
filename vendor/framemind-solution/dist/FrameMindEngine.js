@@ -636,7 +636,11 @@ export class FrameMindEngine {
                     && answeredFacet.template !== rule.template) {
                     effectiveTemplate = stripLeadingRecordContent(answeredFacet.template);
                 }
-                let text = this.composer.compose(effectiveTemplate, resolved.record, context, rule.cadence, request.text, listConjunction);
+                // A follow-up already has a subject. Lead with the requested fact
+                // and avoid repeating a sales hook or greeting after an interruption.
+                const direct = request.afterInterrupt || (recordAlreadySeen && answeredFacet)
+                    || register === 'concise';
+                let text = this.composer.compose(effectiveTemplate, resolved.record, context, direct && rule.cadence ? { ...rule.cadence, openers: [], hooks: [] } : rule.cadence, request.text, listConjunction);
                 if (request.afterInterrupt && detectedLanguage.lang === 'cs' && !missingSlot) {
                     text = composeNaturalCzechReply({
                         coreText: text,

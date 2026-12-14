@@ -245,7 +245,7 @@
     maxTimer = setTimeout(voiceEnd, VOICE_MAX_DURATION_MS);
   }
 
-  function voiceStart() {
+  async function voiceStart() {
     if (voiceState.status !== 'idle') return;
     if (!checkSupport()) {
       showOverlay();
@@ -253,12 +253,24 @@
       setTimeout(function () { hideOverlay(); setStatus('idle'); }, 2500);
       return;
     }
+    if (!window.confirm(isEnglish()
+      ? 'Start the microphone? Your browser may send audio to its speech recognition provider.'
+      : 'Spustit mikrofon? Prohlížeč může předat zvuk poskytovateli rozpoznávání řeči.')) return;
     var myRun = ++runId;
     voiceState.transcript = [];
     if (voiceDOM.transcript) voiceDOM.transcript.innerHTML = '';
     showOverlay();
     setStatus('connecting');
-
+    try {
+      await window.aiChat.ensureVoice();
+    } catch {
+      if (myRun !== runId) return;
+      cleanup();
+      setStatus('ending', isEnglish() ? 'Voice is unavailable. You can type.' : 'Hlas není dostupný. Můžete psát.');
+      setTimeout(function () { hideOverlay(); setStatus('idle'); }, 2500);
+      return;
+    }
+    if (myRun !== runId) return;
     if (window.aiChat && window.aiChat.state && typeof window.aiChat.setVoiceOutput === 'function') {
       prevVoiceOutput = !!window.aiChat.state.voiceOutputEnabled;
       if (!prevVoiceOutput) window.aiChat.setVoiceOutput(true, { silent: true });

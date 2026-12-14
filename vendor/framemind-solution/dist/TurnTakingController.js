@@ -37,17 +37,16 @@ export function classifyBargeIn(text) {
     const norm = normalizeText(text);
     if (!norm)
         return 'backchannel';
-    for (const phrase of RESUME_PHRASES) {
-        const normPhrase = normalizeText(phrase);
-        if (norm === normPhrase || norm.startsWith(`${normPhrase} `) || norm.endsWith(` ${normPhrase}`)) {
-            return 'resume';
-        }
-    }
     for (const phrase of HARD_STOP_PHRASES) {
         if (norm === phrase || norm.startsWith(`${phrase} `)) {
             return 'interrupt';
         }
     }
+    // Only a standalone request can resume speech. Never infer consent from
+    // an acknowledgement, a negation or a command embedded in another turn.
+    const command = norm.replace(/^(?:prosim|please) /, '').replace(/ (?:prosim|please)$/, '');
+    if (RESUME_PHRASES.some(phrase => normalizeText(phrase) === command))
+        return 'resume';
     const words = norm.split(' ').filter(Boolean);
     if (words.length <= 2 && words.every((w) => BACKCHANNEL_TOKENS.has(w))) {
         return 'backchannel';
@@ -58,8 +57,11 @@ export function classifyBargeIn(text) {
  * Semantic End-of-Utterance (EOU) heuristic for natural "thought pauses".
  * Prevents cutting off a visitor who pauses mid-sentence ("Chci se zeptat na...").
  */
-export function evaluateEndOfUtterance(text) {
+export function evaluateEndOfUtterance(text, recentPauseMs) {
     var _a;
+    // One local timing sample, no voiceprint or stored speaker profile.
+    const wait = Number.isFinite(recentPauseMs)
+        ? Math.max(300, Math.min(800, Math.round(recentPauseMs * 1.25))) : 420;
     const trimmed = (text || '').trim();
     if (!trimmed) {
         return { complete: false, recommendedWaitMs: 1200, reason: 'short-fragment' };
@@ -76,13 +78,16 @@ export function evaluateEndOfUtterance(text) {
         return { complete: false, recommendedWaitMs: 1200, reason: 'short-fragment' };
     }
     const lastWord = (_a = words[words.length - 1]) !== null && _a !== void 0 ? _a : '';
-    if (DANGLING_END_WORDS.has(lastWord)) {
-        return { complete: false, recommendedWaitMs: 1400, reason: 'dangling-connector' };
+    if (HARD_STOP_PHRASES.includes(norm) || /^(ano|ne|jo|stop|stuj|nepokracuj)$/.test(norm)) {
+        return { complete: true, recommendedWaitMs: 0, reason: 'complete' };
+    }
+    if (DANGLING_END_WORDS.has(lastWord) || /(?:^| )(?:chtel bych|chtela bych|zajima me|potrebuji|hledam|chci se zeptat)$/.test(norm)) {
+        return { complete: false, recommendedWaitMs: Math.max(1400, wait * 2), reason: 'dangling-connector' };
     }
     if (words.length === 1 && !BACKCHANNEL_TOKENS.has(lastWord) && lastWord.length <= 3) {
         return { complete: false, recommendedWaitMs: 900, reason: 'short-fragment' };
     }
-    return { complete: true, recommendedWaitMs: 420, reason: 'complete' };
+    return { complete: true, recommendedWaitMs: wait, reason: 'complete' };
 }
 /**
  * Coordinates adaptive barge-in, interrupted turn memory, and pending DOM action cancellation.
@@ -97,6 +102,7 @@ export class TurnTakingController {
         this.interruptedState = null;
     }
     startSpeaking(sentences) {
+        this.clearInterruptedState();
         this.sentences = sentences.filter((s) => typeof s === 'string' && s.trim().length > 0);
         this.spokenIndex = 0;
         this.speaking = this.sentences.length > 0;
@@ -112,6 +118,7 @@ export class TurnTakingController {
         }
     }
     finishSpeaking() {
+        this.clearInterruptedState();
         this.speaking = false;
         this.sentences = [];
         this.spokenIndex = 0;
@@ -123,6 +130,9 @@ export class TurnTakingController {
         return this.interruptedState ? { ...this.interruptedState, sentences: [...this.interruptedState.sentences] } : null;
     }
     clearInterruptedState() {
+        if (this.expiry !== undefined)
+            clearTimeout(this.expiry);
+        this.expiry = undefined;
         this.interruptedState = null;
     }
     /**
@@ -130,7 +140,7 @@ export class TurnTakingController {
      * and preserves remaining unspoken sentences so the agent can resume on request.
      */
     interruptNow(nowMs = Date.now()) {
-        var _a, _b;
+        var _a, _b, _c, _d;
         if (!this.speaking)
             return null;
         const remaining = this.sentences.slice(this.spokenIndex);
@@ -139,11 +149,13 @@ export class TurnTakingController {
         (_b = this.onStopSpeech) === null || _b === void 0 ? void 0 : _b.call(this);
         if (remaining.length > 0) {
             this.interruptedState = {
-                sentences: [...this.sentences],
+                sentences: [...remaining],
                 spokenIndex: this.spokenIndex,
                 remainingText: remaining.join(' ').trim(),
                 interruptedAt: nowMs,
             };
+            this.expiry = setTimeout(() => this.clearInterruptedState(), 30000);
+            (_d = (_c = this.expiry).unref) === null || _d === void 0 ? void 0 : _d.call(_c);
         }
         this.sentences = [];
         this.spokenIndex = 0;
@@ -153,8 +165,12 @@ export class TurnTakingController {
      * Evaluates a visitor utterance against current speaking / interrupted state.
      */
     handleUserUtterance(text, nowMs = Date.now()) {
-        var _a;
+        var _a, _b;
         const classification = classifyBargeIn(text);
+        const stop = /^(?:stop|dost|ticho|nepokracuj|zastav|nepokracujte|quiet|halt|stopp)(?: |$)/.test(normalizeText(text));
+        if (this.interruptedState && (nowMs < this.interruptedState.interruptedAt ||
+            nowMs - this.interruptedState.interruptedAt >= 30000))
+            this.clearInterruptedState();
         if (this.speaking) {
             if (classification === 'backchannel') {
                 return {
@@ -164,15 +180,21 @@ export class TurnTakingController {
                 };
             }
             this.interruptNow(nowMs);
+            if (stop)
+                this.clearInterruptedState();
             return {
                 action: 'interrupt-and-process',
                 classification,
                 interrupted: true,
             };
         }
-        if (classification === 'resume' && ((_a = this.interruptedState) === null || _a === void 0 ? void 0 : _a.remainingText)) {
+        if (stop)
+            (_a = this.coordinator) === null || _a === void 0 ? void 0 : _a.cancel();
+        if (classification === 'interrupt')
+            this.clearInterruptedState();
+        if (classification === 'resume' && ((_b = this.interruptedState) === null || _b === void 0 ? void 0 : _b.remainingText)) {
             const resumeText = this.interruptedState.remainingText;
-            this.interruptedState = null;
+            this.clearInterruptedState();
             return {
                 action: 'resume-previous',
                 classification,

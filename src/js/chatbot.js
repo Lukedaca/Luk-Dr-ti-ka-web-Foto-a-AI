@@ -3,6 +3,7 @@
  * Shared state (window.aiChat) drives both hero chat and floating widget.
  */
 import {
+  SafetyShield,
   hasExplicitUiActionIntent,
   findSiteLinkIntent,
   collectDomSiteLinks,
@@ -50,6 +51,10 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   var pendingNavManager = new PendingNavigationManager();
   var actionCoordinator = new PendingActionCoordinator();
   var actionDispatcher = new InPageActionDispatcher();
+  var chatbotTurn = 0;
+  var chatbotRequest = null;
+  var chatbotVoiceSession = null;
+  var chatbotSpeechController = null;
   var chatbotCueSentenceIdx = 0;
 
   var CHATBOT_API_URL = '/.netlify/functions/chat';
@@ -59,7 +64,6 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   var CHATBOT_TTS_STREAM_URL = '/.netlify/functions/tts-stream';
   var CHATBOT_DEFAULT_MODE = 'talk';
   var CHATBOT_ALLOWED_MODES = { talk: true, think: true, build: true };
-  var CHATBOT_VOICE_OUTPUT_KEY = 'lukas_ai_voice_output';
   var CHATBOT_SESSION_ID_KEY = 'lukas_ai_session_id';
   var CHATBOT_VISITOR_ID_KEY = 'lukas_ai_visitor_id';
   var CHATBOT_MEMORY_CONSENT_KEY = 'lukas_ai_memory_consent';
@@ -403,21 +407,60 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     return null;
   }
 
-  function chatbotReadVoiceOutputPreference() {
-    if (!CHATBOT_CAN_SPEAK) return false;
-    try {
-      return window.localStorage.getItem(CHATBOT_VOICE_OUTPUT_KEY) === 'on';
-    } catch (err) {
-      return false;
-    }
+  function chatbotActivateVoice() {
+    if (chatbotVoiceSession) return true;
+    if (!CHATBOT_CAN_SPEAK || !window.confirm(chatbotLanguage() === 'en'
+      ? 'Enable AI voice for this page? Google Gemini will receive the text of spoken replies. You can turn voice off at any time.'
+      : 'Zapnout AI hlas na této stránce? Google Gemini dostane text předčítaných odpovědí. Hlas můžete kdykoli vypnout.')) return false;
+    chatbotVoiceSession = {};
+    return true;
   }
 
-  function chatbotPersistVoiceOutputPreference(enabled) {
-    try {
-      window.localStorage.setItem(CHATBOT_VOICE_OUTPUT_KEY, enabled ? 'on' : 'off');
-    } catch (err) {
-      // ignore storage failures
+  async function chatbotVoiceToken() {
+    var session = chatbotVoiceSession;
+    if (!session) throw new DOMException('Voice disabled', 'AbortError');
+    if (!session.receipt || session.receipt.expiresAt < Date.now() + 5000) {
+      if (!session.pending) {
+        session.pending = fetch('/.netlify/functions/voice-consent', {
+          method: 'POST', cache: 'no-store', redirect: 'error',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ activated: true })
+        }).then(function(res) {
+          if (!res.ok) throw new Error('Voice unavailable');
+          return res.json();
+        }).finally(function() { session.pending = null; });
+      }
+      try {
+        session.receipt = await session.pending;
+      } catch {
+        if (session === chatbotVoiceSession) {
+          chatbotVoiceSession = null;
+          if (chatbotState.voiceOutputEnabled) {
+            chatbotSetVoiceOutput(false, { silent: true });
+            chatbotShowVoiceOutputErrorOnce();
+          }
+        }
+        throw new DOMException('Voice unavailable', 'AbortError');
+      }
     }
+    if (session !== chatbotVoiceSession) throw new DOMException('Voice disabled', 'AbortError');
+    if (!session.receipt.token || !(session.receipt.expiresAt > Date.now())) throw new Error('Voice unavailable');
+    return session.receipt.token;
+  }
+
+  async function chatbotFetchSpeech(url, text, options) {
+    if (!SafetyShield.isSafeForProvider(text)) throw new DOMException('Private text', 'AbortError');
+    var requestId = chatbotSpeechRequestId;
+    var token = await chatbotVoiceToken();
+    if (requestId !== chatbotSpeechRequestId) throw new DOMException('Speech stopped', 'AbortError');
+    if (!options.signal) {
+      if (!chatbotSpeechController) chatbotSpeechController = new AbortController();
+      options.signal = chatbotSpeechController.signal;
+    }
+    options.headers['x-framemind-voice-consent'] = token;
+    options.redirect = 'error';
+    options.cache = 'no-store';
+    return fetch(url, options);
   }
 
   function chatbotMakeId() {
@@ -480,11 +523,11 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   }
 
   function chatbotMemoryPayload() {
-    var consent = chatbotState.memoryConsent === true;
+    if (!chatbotState.memoryConsent || !chatbotReadMemoryConsent()) return {};
     return {
       session_id: chatbotGetSessionId(),
-      visitor_id: consent ? chatbotGetVisitorId(true) : null,
-      memory_consent: consent
+      visitor_id: chatbotGetVisitorId(true),
+      memory_consent: true
     };
   }
 
@@ -518,6 +561,8 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
 
   function chatbotStopSpeech() {
     chatbotSpeechRequestId++;
+    if (chatbotSpeechController) chatbotSpeechController.abort();
+    chatbotSpeechController = null;
     chatbotAudioQueue = [];
     chatbotAudioPlaying = false;
     if (chatbotNativeSpeech) {
@@ -640,7 +685,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   }
 
   function chatbotRequestSpeechAudio(text, lang) {
-    return fetch(CHATBOT_TTS_API_URL, {
+    return chatbotFetchSpeech(CHATBOT_TTS_API_URL, text, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -784,6 +829,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     chatbotPlayQueuedBuffer(next.audio, next.sampleRate, next.requestId)
       .catch(function(err) { console.error('Queue play error:', err); })
       .then(function() {
+        if (next.requestId !== chatbotSpeechRequestId) return;
         chatbotAudioPlaying = false;
         chatbotDrainAudioQueue();
         if (chatbotAudioQueue.length === 0 && !chatbotAudioPlaying) {
@@ -815,7 +861,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         chatbotDrainAudioQueue();
       })
       .catch(function(err) {
-        console.error('Chatbot TTS error:', err);
+        if (requestId !== chatbotSpeechRequestId || err.name === 'AbortError') return;
         chatbotShowVoiceOutputErrorOnce();
         slot.ready = true;
         slot.audio = null;
@@ -856,7 +902,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         var f32 = audioBuffer.getChannelData(0);
         chatbotStreamScheduleFloat32(ctx, f32, requestId);
       });
-    }).catch(function (err) { console.warn('TTS one-shot fallback error:', err && err.message); });
+    }).catch(function (err) {
+      if (requestId === chatbotSpeechRequestId && err.name !== 'AbortError') chatbotShowVoiceOutputErrorOnce();
+    });
   }
 
   // Streamuje jednu větu: PCM16 chunky z tts-stream → gapless do AudioContextu.
@@ -871,7 +919,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       chatbotStreamAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var signal = chatbotStreamAbortCtrl ? chatbotStreamAbortCtrl.signal : undefined;
 
-      return fetch(CHATBOT_TTS_STREAM_URL, {
+      return chatbotFetchSpeech(CHATBOT_TTS_STREAM_URL, text, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: text, lang: lang }),
@@ -976,8 +1024,10 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       return;
     }
 
+    if (enabled && !chatbotActivateVoice()) return;
+    if (!enabled) chatbotVoiceSession = null;
+    else chatbotState.voiceOutputErrorShown = false;
     chatbotState.voiceOutputEnabled = !!enabled;
-    chatbotPersistVoiceOutputPreference(chatbotState.voiceOutputEnabled);
     chatbotUpdateSpeechToggleButtons();
 
     if (chatbotState.voiceOutputEnabled) {
@@ -1021,6 +1071,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     if (!CHATBOT_CAN_SPEAK || !chatbotState.voiceOutputEnabled || !text) return;
     if (window.aiVoice && window.aiVoice.state && window.aiVoice.state.status === 'active') return;
 
+    if (!SafetyShield.isSafeForProvider(text)) return;
     var cleanText = cleanTextForSpeech(text);
     if (!cleanText) return;
 
@@ -1035,6 +1086,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   function chatbotSpeakStreamingSentence(sentence, langHint, requestId) {
     if (!CHATBOT_CAN_SPEAK || !chatbotState.voiceOutputEnabled || !sentence) return;
     if (window.aiVoice && window.aiVoice.state && window.aiVoice.state.status === 'active') return;
+    if (!SafetyShield.isSafeForProvider(sentence)) return;
     var clean = cleanTextForSpeech(sentence);
     if (!clean || clean.length < 3) return;
     var lang = chatbotGuessSpeechLang(langHint || clean);
@@ -1340,30 +1392,33 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     chatbotRenderBubble(chatbotDOM.messages, 'assistant', text);
   }
 
-  function chatbotDeleteMemoryProfile() {
+  async function chatbotDeleteMemoryProfile() {
     var visitorId = chatbotGetVisitorId(false);
-    chatbotStorageRemove(window.localStorage, CHATBOT_MEMORY_CONSENT_KEY);
-    chatbotStorageRemove(window.localStorage, CHATBOT_VISITOR_ID_KEY);
-    chatbotStorageSet(window.localStorage, CHATBOT_MEMORY_PROMPT_KEY, 'yes');
-    chatbotState.memoryConsent = false;
+    chatbotSetMemoryConsent(false);
     chatbotState.visitorId = null;
+    chatbotStorageRemove(window.sessionStorage, CHATBOT_SESSION_ID_KEY);
+    chatbotState.sessionId = null;
     chatbotRemoveMemoryControls();
-
     if (visitorId) {
-      fetch('/.netlify/functions/visitor-memory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'delete',
-          visitor_id: visitorId,
-          _company_website: ''
-        })
-      }).catch(function() {});
+      try {
+        var res = await fetch('/.netlify/functions/visitor-memory', {
+          method: 'POST', cache: 'no-store', redirect: 'error',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', visitor_id: visitorId, _company_website: '' })
+        });
+        if (!res.ok || (await res.json()).deleted !== true) throw new Error('Deletion not confirmed');
+        chatbotStorageRemove(window.localStorage, CHATBOT_VISITOR_ID_KEY);
+      } catch {
+        chatbotRenderMemoryMessage(chatbotLanguage() === 'en'
+          ? 'Memory is off. Deletion could not be confirmed. Please retry.'
+          : 'Paměť je vypnutá. Smazání se nepodařilo potvrdit. Zkuste to znovu.');
+        chatbotMaybeRenderMemoryControls();
+        return;
+      }
     }
-
     chatbotRenderMemoryMessage(chatbotLanguage() === 'en'
-      ? 'Done. I deleted the saved profile and will not remember this chat.'
-      : 'Hotovo. Uložený profil jsem smazal a tuhle konverzaci si nebudu pamatovat.');
+      ? 'Memory is off. The profile has been deleted.'
+      : 'Paměť je vypnutá. Profil byl smazán.');
   }
 
   function chatbotHandleMemoryChoice(enabled) {
@@ -1371,11 +1426,12 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     chatbotRemoveMemoryControls();
     chatbotRenderMemoryMessage(enabled
       ? (chatbotLanguage() === 'en'
-        ? 'Done. I will remember only a short summary so I can follow up next time.'
-        : 'Hotovo. Budu si pamatovat jen krátký souhrn, abych příště líp navázal.')
+        ? 'Memory is on for the topic and chat mode.'
+        : 'Paměť je zapnutá pro téma a režim chatu.')
       : (chatbotLanguage() === 'en'
         ? 'No problem. I will not save a visitor memory profile.'
         : 'V pohodě. Profil paměti ukládat nebudu.'));
+    if (enabled) chatbotMaybeRenderMemoryControls();
   }
 
   function chatbotRenderMemoryCard(container) {
@@ -1384,7 +1440,8 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     if (old) old.remove();
 
     var isEn = chatbotLanguage() === 'en';
-    if (!chatbotState.memoryConsent && chatbotMemoryPromptAnswered()) return;
+    var retryDelete = !chatbotState.memoryConsent && !!chatbotGetVisitorId(false);
+    if (!retryDelete && !chatbotState.memoryConsent && chatbotMemoryPromptAnswered()) return;
 
     var card = document.createElement('div');
     card.className = 'chatbot-memory-card glass rounded-xl p-3 mb-4 text-sm';
@@ -1392,15 +1449,18 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
 
     var text = document.createElement('div');
     text.className = 'text-white/80';
-    text.textContent = chatbotState.memoryConsent
-      ? (isEn ? 'Memory is on. I store only a short summary, not the full transcript.' : 'Paměť je zapnutá. Ukládám jen krátký souhrn, ne celý přepis.')
-      : (isEn ? 'Can I remember a short summary for next time? You can delete it anytime.' : 'Můžu si příště pamatovat krátký souhrn? Smažeš ho kdykoliv jedním klikem.');
+    text.textContent = retryDelete
+      ? (isEn ? 'Memory is off. Retry deleting your profile.' : 'Paměť je vypnutá. Zopakujte smazání profilu.')
+      : chatbotState.memoryConsent
+        ? (isEn ? 'Memory is on for the topic and chat mode.' : 'Paměť je zapnutá pro téma a režim chatu.')
+        : (isEn ? 'Save the topic and chat mode for up to 180 days? Google Gemini may use them to answer future questions. You can delete your profile anytime.'
+          : 'Uložit téma a režim chatu až na 180 dní? Google Gemini je může použít pro další odpovědi. Profil můžete kdykoli smazat.');
     card.appendChild(text);
 
     var actions = document.createElement('div');
     actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
 
-    if (chatbotState.memoryConsent) {
+    if (chatbotState.memoryConsent || retryDelete) {
       var deleteBtn = document.createElement('button');
       deleteBtn.type = 'button';
       deleteBtn.className = 'quick-reply-btn glass px-3 py-2 rounded-full text-xs';
@@ -1806,7 +1866,15 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   function chatbotTargetsContactForm(args) {
     var target = actionDispatcher.findTargetElement(args.selector || args.target || args.id || '');
     var form = chatbotFindContactForm();
-    return !!(form && target && form.contains(target));
+    return !target || !!(form && form.contains(target)) ||
+      !!target.closest('.chatbot-memory-card, #voice-call-btn, [data-speech-output], #hero-tour-btn');
+  }
+
+  function chatbotClickTarget(args, expected) {
+    if (chatbotTargetsContactForm(args)) return false;
+    var ok = actionDispatcher.clickElement(args.selector || args.target || args.id || '', { expected: expected });
+    if (ok) chatbotSyncUndoBanner();
+    return ok;
   }
 
   var CHATBOT_TOOL_HANDLERS = {
@@ -1814,16 +1882,18 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       chatbotScrollToSection(args.section);
     },
     navigate: function(args) {
-      if (!args || !args.path) return;
-      var targetPath = args.path;
+      if (typeof args.path !== 'string' || !args.path.trim()) return false;
+      var targetPath = args.path.trim();
+      var destination = new URL(targetPath, window.location.href);
+      if (destination.origin !== window.location.origin || !/^https?:$/.test(destination.protocol)) return false;
       if (targetPath.startsWith('#')) {
         chatbotScrollToSection(targetPath.slice(1));
       } else {
         var wantsVoice = chatbotState.voiceOutputEnabled && !(window.aiVoice && window.aiVoice.state && window.aiVoice.state.status === 'active');
         if (wantsVoice && (chatbotAudioPlaying || chatbotStreamSources.length > 0)) {
-          pendingNavManager.schedule(function() {
-            window.location.href = targetPath;
-          });
+          pendingNavManager.schedule({ tool: 'navigate', args: args }, function() {
+            window.location.href = destination.href;
+          }, function() { return chatbotAudioPlaying || chatbotStreamSources.length > 0; });
         } else {
           window.location.href = targetPath;
         }
@@ -1835,25 +1905,14 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     inspect_item: function(args) {
       chatbotHighlightSelector(args.target || args.selector);
     },
-    click_element: function(args) {
-      if (chatbotTargetsContactForm(args)) return;
-      actionDispatcher.clickElement(args.selector || args.target || args.id || '');
-      chatbotSyncUndoBanner();
-    },
-    switch_tab: function(args) {
-      if (chatbotTargetsContactForm(args)) return;
-      actionDispatcher.clickElement(args.selector || args.target || args.id || '');
-      chatbotSyncUndoBanner();
-    },
-    open_accordion: function(args) {
-      if (chatbotTargetsContactForm(args)) return;
-      actionDispatcher.clickElement(args.selector || args.target || args.id || '');
-      chatbotSyncUndoBanner();
-    },
+    click_element: function(args) { return chatbotClickTarget(args, 'click_element'); },
+    switch_tab: function(args) { return chatbotClickTarget(args, 'switch_tab'); },
+    open_accordion: function(args) { return chatbotClickTarget(args, 'open_accordion'); },
     fill_field: function(args) {
-      if (chatbotTargetsContactForm(args)) return;
-      actionDispatcher.fillField(args.selector || args.target || args.id || '', args.value || '');
-      chatbotSyncUndoBanner();
+      if (typeof args.value !== 'string' || chatbotTargetsContactForm(args)) return false;
+      var ok = actionDispatcher.fillField(args.selector || args.target || args.id || '', args.value);
+      if (ok) chatbotSyncUndoBanner();
+      return ok;
     },
     highlight_range: function(args) {
       actionDispatcher.highlightTextRange(args.query || args.text || args.target || '');
@@ -1966,10 +2025,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   };
 
   function chatbotExecuteToolCall(action) {
-    if (!action || typeof action.tool !== 'string') return;
-    var handler = CHATBOT_TOOL_HANDLERS[action.tool];
-    if (typeof handler !== 'function') return;
-    try { handler(action.args || {}); } catch (err) { console.warn('Tool handler error:', action.tool, err); }
+    if (!action || !Object.prototype.hasOwnProperty.call(CHATBOT_TOOL_HANDLERS, action.tool)) return false;
+    try { return CHATBOT_TOOL_HANDLERS[action.tool](action.args || {}) !== false; }
+    catch (err) { return false; }
   }
 
   // ===== Engine: ghost kurzor (Pilíř 1) =====
@@ -2084,16 +2142,15 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   // Jednotný vstup pro každou akci (chat i tour). Fáze: resolve -> execute -> point.
   // Další pilíře (barge-in / převzetí řízení) se doplní do fází zde, ne do handlerů.
   function chatbotRunAction(tool, args) {
-    if (typeof tool !== 'string') return;
+    if (typeof tool !== 'string') return false;
     args = args || {};
     // FÁZE resolve — kam akce míří (pro ghost kurzor)
     var target = null;
     try { target = chatbotResolveTarget(tool, args); } catch (e) {}
-    // FÁZE execute — beze změny
-    chatbotExecuteToolCall({ tool: tool, args: args });
+    if (!chatbotExecuteToolCall({ tool: tool, args: args })) return false;
     // FÁZE point — ghost kurzor najede na cíl po dorovnání scrollu (čerstvý rect)
     if (target) {
-      setTimeout(function () {
+      chatbotScheduleAction(function () {
         try { chatbotGhostPointAt(target); } catch (e) {}
         // Světelná choreografie jen během tour — cíl kroku svítí, scéna ztmavne
         if (chatbotTourActive && !chatbotTourPaused) {
@@ -2101,6 +2158,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         }
       }, CHATBOT_GHOST_SETTLE_MS);
     }
+    return true;
   }
 
   // ===== Světelná choreografie tour (Agent Stage) =====
@@ -2169,13 +2227,35 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     }
   }
 
-  function chatbotExecuteActions(actions) {
-    if (!Array.isArray(actions) || actions.length === 0) return;
-    actions.forEach(function(action, idx) {
-      setTimeout(function() {
-        if (action) chatbotRunAction(action.tool, action.args);
-      }, idx * 220);
-    });
+  var chatbotActionTimers = new Set();
+
+  function chatbotCancelActions() {
+    chatbotActionTimers.forEach(function(timer) { clearTimeout(timer); });
+    chatbotActionTimers.clear();
+    pendingNavManager.cancel();
+    actionCoordinator.cancel();
+    if (chatbotGhostEl) chatbotGhostEl.classList.remove('cb-ghost-visible');
+    if (chatbotInterruptHandler === chatbotCancelActions) chatbotInterruptDisarm();
+  }
+
+  function chatbotScheduleAction(fn, delay) {
+    if (!chatbotTourActive) chatbotInterruptArm(chatbotCancelActions);
+    var timer = setTimeout(function() {
+      chatbotActionTimers.delete(timer);
+      fn();
+    }, delay);
+    chatbotActionTimers.add(timer);
+  }
+
+  function chatbotExecuteActions(actions, delay) {
+    if (!Array.isArray(actions) || !actions.length) return;
+    var index = 0;
+    function next() {
+      var action = actions[index++];
+      if (!action || !chatbotRunAction(action.tool, action.args)) return;
+      if (index < actions.length) chatbotScheduleAction(next, 220);
+    }
+    chatbotScheduleAction(next, delay || 0);
   }
 
   // ===== Živá ukázka — agent-driven tour =====
@@ -2323,7 +2403,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   function chatbotTourSpeak(text, lang) {
     return new Promise(function(resolve) {
       var fallbackDelay = Math.min(6000, 1400 + (text ? text.length : 0) * 45);
-      if (!CHATBOT_CAN_SERVER_TTS || !text) { setTimeout(resolve, fallbackDelay); return; }
+      if (!chatbotVoiceSession || !CHATBOT_CAN_SERVER_TTS || !text) { setTimeout(resolve, fallbackDelay); return; }
       var ttsLang = lang === 'en' ? 'en-US' : 'cs-CZ';
       chatbotStopSpeech();
       var rid = chatbotSpeechRequestId;
@@ -2363,7 +2443,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     if (chatbotTourIndex >= chatbotTourSteps.length) { chatbotTourFinish(); return; }
     var s = chatbotTourSteps[chatbotTourIndex];
     chatbotTourUpdateHud(chatbotTourIndex, chatbotTourSteps.length, s.say);
+    var generation = chatbotTourGeneration;
     chatbotTourSpeak(s.say, chatbotTourStepLang).then(function() {
+      if (generation !== chatbotTourGeneration) return;
       if (chatbotTourAborted) { chatbotTourFinish(); return; }
       if (chatbotTourPaused) return; // pauza přišla během řeči — krok se zopakuje po resume
       try { chatbotRunAction(s.tool, s.args || {}); } catch (e) {}
@@ -2379,6 +2461,8 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
 
   function chatbotTourPause() {
     chatbotTourPaused = true;
+    chatbotTourGeneration++;
+    chatbotCancelActions();
     if (chatbotTourTimer) { clearTimeout(chatbotTourTimer); chatbotTourTimer = null; }
     chatbotStopSpeech();
     if (chatbotGhostEl) chatbotGhostEl.classList.remove('cb-ghost-visible');
@@ -2446,8 +2530,22 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     document.body.appendChild(hud);
   }
 
-  function chatbotTourFetchSteps(context, lang) {
+  async function chatbotCanAskProvider(text, signal) {
+    if (!SafetyShield.isSafeForProvider(text)) return false;
+    try {
+      var response = await fetch('/.netlify/functions/data-policy', { cache: 'no-store', redirect: 'error', signal: signal });
+      if (!response.ok) return false;
+      var policy = await response.json();
+      return policy.processingMode === 'managed' && policy.chatFallback && policy.chatFallback.active === true;
+    } catch (err) { return false; }
+  }
+
+  var chatbotTourGeneration = 0;
+  var chatbotTourRequest = null;
+  async function chatbotTourFetchSteps(context, lang, signal) {
+    if (!await chatbotCanAskProvider(context || 'tour', signal) || signal.aborted) return chatbotTourFallback(lang);
     return fetch(CHATBOT_TOUR_API_URL, {
+      signal: signal, redirect: 'error',
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lang: lang, context: context || '' })
@@ -2461,18 +2559,23 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
 
   function chatbotTourStart(context) {
     if (chatbotTourActive) return;
+    chatbotCancelActions();
+    chatbotActivateVoice();
+    var generation = ++chatbotTourGeneration;
+    chatbotTourRequest = new AbortController();
     chatbotTourActive = true;
     chatbotTourAborted = false;
     chatbotTrack('tour_started');
     chatbotTourEnsureStyle();
     chatbotTourClosePicker();
-    try { chatbotWarmPlaybackContext(); chatbotPrewarmTts(); } catch (e) {}
+    if (chatbotVoiceSession) try { chatbotWarmPlaybackContext(); chatbotPrewarmTts(); } catch (e) {}
     var lang = chatbotTourLang();
     var btn = document.getElementById('hero-tour-btn');
     if (btn) btn.disabled = true;
     chatbotTourRenderHud();
     chatbotTourUpdateHud(-1, 0, chatbotTourStrings().loading);
-    chatbotTourFetchSteps(context, lang).then(function(steps) {
+    chatbotTourFetchSteps(context, lang, chatbotTourRequest.signal).then(function(steps) {
+      if (generation !== chatbotTourGeneration) return;
       if (chatbotTourAborted) { chatbotTourFinish(); return; }
       chatbotTourRun(steps, lang);
     });
@@ -2491,6 +2594,11 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   }
 
   function chatbotTourFinish() {
+    chatbotTourGeneration++;
+    if (chatbotTourRequest) chatbotTourRequest.abort();
+    chatbotTourRequest = null;
+    if (!chatbotState.voiceOutputEnabled) chatbotVoiceSession = null;
+    chatbotCancelActions();
     chatbotTourActive = false;
     chatbotTourPaused = false;
     chatbotInterruptDisarm();
@@ -2517,22 +2625,18 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     }
   }
 
-  function chatbotStreamFromAgent(mode, bubbles, onSentence, speechRequestId) {
+  function chatbotStreamFromAgent(text, mode, bubbles, onSentence, speechRequestId, signal) {
     var payload = {
       mode: chatbotNormalizeMode(mode),
-      messages: chatbotState.messages.map(function(m) {
-        return { role: m.role, content: m.content };
-      }),
+      messages: [{ role: 'user', content: text }],
       _company_website: ''
     };
-    var memoryPayload = chatbotMemoryPayload();
-    Object.keys(memoryPayload).forEach(function(key) {
-      payload[key] = memoryPayload[key];
-    });
-
     return chatbotGetTurnstileToken().then(function(turnstileToken) {
+      if (signal.aborted) throw new DOMException('Chat cleared', 'AbortError');
+      Object.assign(payload, chatbotMemoryPayload());
       if (turnstileToken) payload.turnstile_token = turnstileToken;
       return fetch(CHATBOT_API_URL, {
+        signal: signal, redirect: 'error', cache: 'no-store',
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -2592,6 +2696,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
 
       function pump() {
         return reader.read().then(function(result) {
+          if (signal.aborted) return;
           if (result.done) {
             if (buffer.trim()) handleLine(buffer.trim());
             // Flush zbytek věty do TTS (pokud zbylo cokoliv)
@@ -2691,20 +2796,22 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         chatbotTrack('dom_action', 'ground_evidence');
       }
     }
-    if (Array.isArray(replyActions) && replyActions.length > 0) {
-      setTimeout(function() {
-        replyActions.forEach(function(action) {
-          if (action.tool === 'navigate') {
-            CHATBOT_TOOL_HANDLERS.navigate(action.args);
-          } else {
-            chatbotRunAction(action.tool, action.args);
-          }
-        });
-      }, 400);
-    }
+    chatbotExecuteActions(replyActions, 400);
   }
 
-  function chatbotProceedWithRemoteStream(text, modeAtSend, wantsVoice, speechRequestId) {
+  async function chatbotProceedWithRemoteStream(text, modeAtSend, wantsVoice, speechRequestId) {
+    chatbotRequest = new AbortController();
+    var signal = chatbotRequest.signal;
+    var allowed = await chatbotCanAskProvider(text, signal);
+    if (signal.aborted) return;
+    if (!allowed) {
+      var turn = handleLukasConversationalTurn(text, chatbotGetLukasNlgGraph(), {
+        discourseContext: lukasDiscourseContext, isFallback: true
+      });
+      chatbotDeliverLocalResult((turn && turn.text) || chatbotText('chatbot.fallback', 'Na to teď neznám odpověď.'),
+        [], modeAtSend, wantsVoice, speechRequestId, turn && turn.suggestions);
+      return;
+    }
     var streamSpeechStarted = false;
 
     if (wantsVoice) {
@@ -2720,8 +2827,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       chatbotSpeakStreamingSentence(sentence, sentence, reqId);
     }
 
-    chatbotStreamFromAgent(modeAtSend, bubbles, onSentence, speechRequestId)
+    chatbotStreamFromAgent(text, modeAtSend, bubbles, onSentence, speechRequestId, signal)
       .then(function(result) {
+        if (signal.aborted) return;
         var mode = chatbotNormalizeMode((result && result.meta && result.meta.mode) || modeAtSend);
         var message = (result && result.text ? result.text.trim() : '') || chatbotText('chatbot.fallback', 'Teď jsem to nezvládl. Zkus to prosím znovu.');
         var meta = (result && result.meta) || {};
@@ -2744,13 +2852,11 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         // Handle action
         var action = meta.action || null;
         var voiceDirective = chatbotResolveVoiceDirective(action);
-        if (voiceDirective === 'on') {
-          chatbotSetVoiceOutput(true, { silent: true });
-        } else if (voiceDirective === 'off') {
+        if (voiceDirective === 'off') {
           chatbotSetVoiceOutput(false, { silent: true });
         }
 
-        if (message && !streamSpeechStarted && ((wantsVoice || voiceDirective === 'on') && voiceDirective !== 'off')) {
+        if (message && !streamSpeechStarted && wantsVoice && voiceDirective !== 'off') {
           chatbotSpeakText(message, message);
         }
 
@@ -2760,14 +2866,15 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         }
 
         if (action && action.type !== 'voice_output') {
-          setTimeout(function() { chatbotExecuteAction(action); }, 600);
+          chatbotScheduleAction(function() { chatbotExecuteAction(action); }, 600);
         }
 
         if (Array.isArray(meta.actions) && meta.actions.length > 0) {
-          setTimeout(function() { chatbotExecuteActions(meta.actions); }, 600);
+          chatbotExecuteActions(meta.actions, 600);
         }
       })
       .catch(function(err) {
+        if (signal.aborted) return;
         chatbotState.isProcessing = false;
 
         chatbotTrack('chat_error', err && err.limitReached
@@ -2784,7 +2891,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
           return;
         }
 
-        console.error('Chat stream error:', err);
+        console.warn('Chat stream unavailable');
         var turnFallback = handleLukasConversationalTurn(text, chatbotGetLukasNlgGraph(), {
           discourseContext: lukasDiscourseContext,
           isFallback: true,
@@ -2807,6 +2914,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     if (!text || !text.trim()) return;
     if (chatbotState.isProcessing) return;
     text = text.trim();
+    var turnId = ++chatbotTurn;
+    if (chatbotTourActive) chatbotTourStop();
+    chatbotCancelActions();
 
     chatbotAnalytics.message(text);
 
@@ -2863,6 +2973,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       availablePaths: availablePaths,
       history: chatbotState.messages.slice(0, -1).filter(function(m) { return m && m.role === 'user'; }).map(function(m) { return m.content; }),
     }).then(function(localResult) {
+      if (turnId !== chatbotTurn) return;
       if (localResult && localResult.reason === 'known') {
         var replyText = localResult.text;
         var replyActions = localResult.actions || [];
@@ -2894,8 +3005,8 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       }
 
       chatbotProceedWithRemoteStream(text, modeAtSend, wantsVoice, speechRequestId);
-    }).catch(function(err) {
-      console.warn('Local engine check error, falling back to NLG:', err);
+    }).catch(function() {
+      if (turnId !== chatbotTurn) return;
       var nlgGraph = chatbotGetLukasNlgGraph();
       var turnResult = handleLukasConversationalTurn(text, nlgGraph, {
         discourseContext: lukasDiscourseContext,
@@ -2934,7 +3045,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       form.scrollIntoView(true);
     }
     // Re-scroll po dokončení layout shifts (typewriter, AI suggestions, agent reply bubble)
-    setTimeout(function() {
+    chatbotScheduleAction(function() {
       try {
         form.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } catch (e) { /* noop */ }
@@ -2999,16 +3110,28 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   }
 
   function chatbotClearState() {
+    chatbotTurn++;
+    if (chatbotRequest) chatbotRequest.abort();
+    chatbotRequest = null;
+    if (chatbotTourActive) chatbotTourStop();
+    if (window.aiVoice && window.aiVoice.end) window.aiVoice.end();
+    chatbotSetVoiceOutput(false, { silent: true });
+    chatbotCancelActions();
+    actionDispatcher.clearComparison();
+    actionDispatcher.clearDeicticHighlights();
+    actionDispatcher.clearFovealCallout();
+    actionDispatcher = new InPageActionDispatcher();
+    chatbotSyncUndoBanner();
+    lukasEngine = null;
     lukasDiscourseContext.clear();
+    chatbotState.sessionId = null;
+    chatbotStorageRemove(window.sessionStorage, CHATBOT_SESSION_ID_KEY);
     chatbotState.messages = [];
     var contactForm = chatbotFindContactForm();
     if (contactForm) delete contactForm.dataset.agentLead;
     chatbotState.isProcessing = false;
     chatbotUnreadCount = 0;
     chatbotUpdateUnreadBadge();
-
-    chatbotStopSpeech();
-
     if (chatbotDOM.heroMessages) chatbotDOM.heroMessages.innerHTML = '';
     if (chatbotDOM.messages) chatbotDOM.messages.innerHTML = '';
 
@@ -3229,11 +3352,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   }
 
   function chatbotInit() {
-    chatbotState.sessionId = chatbotGetSessionId();
     chatbotState.memoryConsent = chatbotReadMemoryConsent();
     chatbotState.visitorId = chatbotState.memoryConsent ? chatbotGetVisitorId(true) : chatbotGetVisitorId(false);
-    chatbotState.voiceOutputEnabled = chatbotReadVoiceOutputPreference();
-    if (chatbotState.voiceOutputEnabled) chatbotPrewarmTts();
+    chatbotStorageRemove(window.localStorage, 'lukas_ai_voice_output');
     chatbotInitHero();
     chatbotInitWidget();
     chatbotSyncLocaleUI();
@@ -3241,7 +3362,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     try {
       var handoff = actionDispatcher.consumeCrossPageAction(window.location.pathname);
       if (handoff && handoff.action && handoff.action.tool) {
-        setTimeout(function() {
+        chatbotScheduleAction(function() {
           chatbotRunAction(handoff.action.tool, handoff.action.args || {});
         }, 420);
       }
@@ -3262,6 +3383,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     closeWidget: chatbotCloseWidget,
     setMode: chatbotSetMode,
     setVoiceOutput: chatbotSetVoiceOutput,
+    ensureVoice: chatbotVoiceToken,
     // Pro hlasový hovor (voice.js): mikrofon nahrává, až agent domluví.
     isSpeaking: function () {
       return chatbotAudioPlaying

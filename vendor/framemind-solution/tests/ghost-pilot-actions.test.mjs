@@ -216,11 +216,70 @@ function createMockDom() {
   };
 }
 
+test('Unverified or missing controls stop dependent actions without a success cue', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { scope, makeElement } = createMockDom();
+  const dispatcher = new InPageActionDispatcher();
+  const tab = makeElement('button', { id: 'tab', role: 'tab', 'aria-selected': 'false' });
+  const next = makeElement('button', { id: 'next' });
+  const failed = [];
+  for (const target of ['tab', 'missing']) {
+    dispatcher.runActionChain([
+      { id: 'one', tool: 'switch_tab', args: { target } },
+      { id: 'two', tool: 'click_element', args: { target: 'next' } },
+    ], { scope, onStep: () => assert.fail('false success'), onFailed: index => failed.push(index) });
+    t.mock.timers.tick(1000);
+  }
+  assert.deepEqual(failed, [0, 0]);
+  assert.equal(tab.clicked, 1);
+  assert.equal(next.clicked, 0);
+  assert.equal(dispatcher.canUndo(), false);
+  dispatcher.cleanup(scope);
+});
+
+test('Unsafe fields never receive input and undo respects intervening user edits', () => {
+  const { scope, makeElement } = createMockDom();
+  const dispatcher = new InPageActionDispatcher();
+  for (const attrs of [{ type: 'password' }, { type: 'hidden' }, { type: 'file' },
+    { type: 'checkbox' }, { autocomplete: 'cc-number' }, { autocomplete: 'one-time-code' }]) {
+    const field = makeElement('input', attrs);
+    assert.equal(dispatcher.fillField(field, 'test', {}, scope), false);
+    assert.equal(field.focused, false);
+    assert.deepEqual(field.events, []);
+  }
+  const field = makeElement('textarea', { value: 'before' });
+  assert.equal(dispatcher.fillField(field, 'draft', {}, scope), true);
+  field.value = 'user edit';
+  assert.equal(dispatcher.undoLastAction().undone, false);
+  assert.equal(field.value, 'user edit');
+  dispatcher.cleanup(scope);
+});
+
+test('Only bounded visual handoffs cross pages, including when reading older storage', () => {
+  const { scope, mockStorage } = createMockDom();
+  const dispatcher = new InPageActionDispatcher();
+  const record = { targetPath: '/faq', createdAt: 1000, caption: 'private',
+    action: { id: 'private', tool: 'highlight_element', args: { target: '#faq', value: 'private' } } };
+  const key = 'framemind:pending_dom_action:v1';
+  assert.equal(dispatcher.scheduleCrossPageAction(record, scope), true);
+  assert.doesNotMatch(mockStorage.getItem(key), /private/);
+  assert.equal(dispatcher.consumeCrossPageAction('/faq', scope, 16000), null);
+  for (const item of [{ ...record, ttlMs: 30000 }, { ...record, createdAt: 9000 },
+    { ...record, targetPath: '/faq?contact=private' },
+    { ...record, action: { ...record.action, tool: 'fill_field' } }]) {
+    mockStorage.setItem(key, JSON.stringify(item));
+    assert.equal(dispatcher.consumeCrossPageAction('/faq', scope, 2000), null);
+    assert.equal(mockStorage.getItem(key), null);
+  }
+});
+
 test('GhostPilot 2.0: clickElement clicks tabs/buttons and opens <details> accordions', () => {
   const { scope, makeElement, selectorMap } = createMockDom();
   const dispatcher = new InPageActionDispatcher();
 
   const tabBtn = makeElement('button', { id: 'tab-voice', 'data-tab': 'voice' }, 'Voice & Actions');
+  tabBtn.setAttribute('aria-selected', 'false');
+  tabBtn.onClick = () => tabBtn.setAttribute('aria-selected', 'true');
   selectorMap.set('[data-tab="voice"]', tabBtn);
 
   const detailsEl = makeElement('details', { id: 'faq-price', open: false });
@@ -337,7 +396,7 @@ test('GhostPilot 2.0: CrossPageActionHandoff schedules and consumes pending DOM 
   assert.ok(matched);
   assert.equal(matched.action.tool, 'highlight_element');
   assert.equal(matched.action.args.target, '#voice-tier');
-  assert.equal(matched.caption, 'Zvýrazňuji tarif Voice & Actions…');
+  assert.equal(matched.caption, undefined, 'free text never crosses pages');
 
   // Second call returns null (already consumed)
   assert.equal(dispatcher.consumeCrossPageAction('/cenik', scope, 2000), null);

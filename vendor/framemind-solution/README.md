@@ -1,6 +1,17 @@
-# FrameMind Solution 3.5.0
+# FrameMind Solution 4.0.0
 
 FrameMind Solution is a provider-independent orchestration, knowledge and privacy layer. It is not a foundation model or LLM.
+
+Version 4.0.0 hardens autonomous GhostPilot actions, speech privacy boundaries, and Czech turn-taking:
+- **Hardened GhostPilot Action Verification (`ClickSafety`, `InPageActionDispatcher`, `ActionTransactionLog`)**: Blocks submit, payment, consent and credential controls before click execution; halts dependent action chains when an earlier step fails; verifies post-action DOM outcomes; and releases undo state immediately when chat is cleared.
+- **Improved Czech Turn-Taking & Speech Privacy (`TurnTakingController`, `CzechConversationEngine`, `SpeechPrivacyGuard`, `FrameMindVoiceAdapter`)**: Refines Czech barge-in and thought-pause detection, aligns spoken prosody formatting, tightens speech privacy screening before TTS egress, and enforces explicit signed voice activation in host deployments (`FRAMEMIND_VOICE_CONSENT_SECRET`).
+- **Expanded Privacy Release Verification (`docs/PRIVACY-CHECKLIST.md`)**: Adds concrete verification items for strict-mode network isolation, managed-mode history minimization, host action-chain safety, chat reset cleanup, and multilingual EU AI Act Article 50 disclosure.
+
+Version 3.8.0 elevates conversational quality, adaptive interruption handling, multilingual understanding, and opt-in browser/WebRTC adapters:
+- **Adaptive Turn-Taking & Barge-In (`TurnTakingController`, `classifyBargeIn`, `evaluateEndOfUtterance`)**: Distinguishes casual backchannels (*jo, jasně, aha, mm-hmm, yeah*) from true interruptions and resume requests (*pokračuj*); holds listening windows on dangling connectors or ellipses ("thought pauses"); preserves unspoken sentences for seamless resume; and cancels pending DOM actions on interrupt.
+- **Natural Czech Conversation (`CzechConversationEngine`)**: Detects conversational register (`formal` / `informal` / `concise` / `neutral`), composes natural post-interrupt transitions (`composeNaturalCzechReply`), and formats spoken Czech prosody for TTS (`formatCzechSpeechProsody`) without altering visual chat bubble text.
+- **Zero-Cost Multilingual Bridge (`MultilingualBridge`)**: Deterministic local language detection (< 0.5 ms) for 9 languages (`cs`, `sk`, `en`, `de`, `pl`, `uk`, `fr`, `es`, `it`), cross-lingual query expansion (`expandCrossLingualQuery`) into the local `IntentEngine`, `responsesByLang` support, and enriched `DecisionTrace` (`language`, `locale`, `register`, `translationMode`, `interrupted`).
+- **Opt-In Browser WebGPU & LiveKit WebRTC Adapters (`BrowserWebGpuSemanticAdapter`, `LiveKitRealtimeVoiceAdapter`)**: Zero-mandatory-dependency adapters for 50+ language local browser embeddings (WebGPU with automatic WASM fallback and cached intent embeddings) and full-duplex WebRTC/LiveKit voice rooms gated fail-closed by `RealtimeVoiceSessionGuard`.
 
 Version 3.5.0 introduces GhostPilot 3.0 reversible transactions, deterministic multi-step goal workflows, and audit-ready decision traces:
 - **GhostPilot 3.0 (`ActionTransactionLog`, `setFormFieldValueSafe`, `verifyDomActionOutcome`, `querySelectorDeep`)**: Post-action DOM verification after clicks, accordions, and field writes; native prototype value setters for React/Vue/Next controlled inputs; bounded PII-free transaction stack with `undoLastAction()` / `undoAllActions()`; and open Shadow DOM traversal.

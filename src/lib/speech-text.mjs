@@ -1,3 +1,5 @@
+import { formatCzechSpeechProsody } from '../../vendor/framemind-solution/dist/CzechConversationEngine.js';
+
 // Text in the chat can contain visual markup that is useful on screen but
 // distracting when a browser or managed voice reads it aloud.
 
@@ -63,7 +65,7 @@ export function normalizeForSpeech(value, lang = 'cs-CZ') {
   // Zkratka "vs" / "vs." mezi týmy v české větě → "proti".
   s = s.replace(/\bvs\.?(?=\s+[A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ0-9])/gi, 'proti');
 
-  return s;
+  return formatCzechSpeechProsody(s);
 }
 
 export function takeCompleteSentences(text, startLen = 0) {

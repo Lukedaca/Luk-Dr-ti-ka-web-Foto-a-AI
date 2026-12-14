@@ -65,18 +65,16 @@ export function classifyBargeIn(text: string): BargeInClassification {
   const norm = normalizeText(text);
   if (!norm) return 'backchannel';
 
-  for (const phrase of RESUME_PHRASES) {
-    const normPhrase = normalizeText(phrase);
-    if (norm === normPhrase || norm.startsWith(`${normPhrase} `) || norm.endsWith(` ${normPhrase}`)) {
-      return 'resume';
-    }
-  }
-
   for (const phrase of HARD_STOP_PHRASES) {
     if (norm === phrase || norm.startsWith(`${phrase} `)) {
       return 'interrupt';
     }
   }
+
+  // Only a standalone request can resume speech. Never infer consent from
+  // an acknowledgement, a negation or a command embedded in another turn.
+  const command = norm.replace(/^(?:prosim|please) /, '').replace(/ (?:prosim|please)$/, '');
+  if (RESUME_PHRASES.some(phrase => normalizeText(phrase) === command)) return 'resume';
 
   const words = norm.split(' ').filter(Boolean);
   if (words.length <= 2 && words.every((w) => BACKCHANNEL_TOKENS.has(w))) {
@@ -90,7 +88,10 @@ export function classifyBargeIn(text: string): BargeInClassification {
  * Semantic End-of-Utterance (EOU) heuristic for natural "thought pauses".
  * Prevents cutting off a visitor who pauses mid-sentence ("Chci se zeptat na...").
  */
-export function evaluateEndOfUtterance(text: string): EndOfUtteranceEvaluation {
+export function evaluateEndOfUtterance(text: string, recentPauseMs?: number): EndOfUtteranceEvaluation {
+  // One local timing sample, no voiceprint or stored speaker profile.
+  const wait = Number.isFinite(recentPauseMs)
+    ? Math.max(300, Math.min(800, Math.round(recentPauseMs! * 1.25))) : 420;
   const trimmed = (text || '').trim();
   if (!trimmed) {
     return { complete: false, recommendedWaitMs: 1200, reason: 'short-fragment' };
@@ -111,15 +112,18 @@ export function evaluateEndOfUtterance(text: string): EndOfUtteranceEvaluation {
   }
 
   const lastWord = words[words.length - 1] ?? '';
-  if (DANGLING_END_WORDS.has(lastWord)) {
-    return { complete: false, recommendedWaitMs: 1400, reason: 'dangling-connector' };
+  if (HARD_STOP_PHRASES.includes(norm) || /^(ano|ne|jo|stop|stuj|nepokracuj)$/.test(norm)) {
+    return { complete: true, recommendedWaitMs: 0, reason: 'complete' };
+  }
+  if (DANGLING_END_WORDS.has(lastWord) || /(?:^| )(?:chtel bych|chtela bych|zajima me|potrebuji|hledam|chci se zeptat)$/.test(norm)) {
+    return { complete: false, recommendedWaitMs: Math.max(1400, wait * 2), reason: 'dangling-connector' };
   }
 
   if (words.length === 1 && !BACKCHANNEL_TOKENS.has(lastWord) && lastWord.length <= 3) {
     return { complete: false, recommendedWaitMs: 900, reason: 'short-fragment' };
   }
 
-  return { complete: true, recommendedWaitMs: 420, reason: 'complete' };
+  return { complete: true, recommendedWaitMs: wait, reason: 'complete' };
 }
 
 /**
@@ -130,6 +134,7 @@ export class TurnTakingController {
   private sentences: string[] = [];
   private spokenIndex = 0;
   private interruptedState: InterruptedSpeechState | null = null;
+  private expiry?: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly coordinator?: Pick<PendingActionCoordinator, 'cancel'>,
@@ -137,6 +142,7 @@ export class TurnTakingController {
   ) {}
 
   startSpeaking(sentences: string[]): void {
+    this.clearInterruptedState();
     this.sentences = sentences.filter((s) => typeof s === 'string' && s.trim().length > 0);
     this.spokenIndex = 0;
     this.speaking = this.sentences.length > 0;
@@ -153,6 +159,7 @@ export class TurnTakingController {
   }
 
   finishSpeaking(): void {
+    this.clearInterruptedState();
     this.speaking = false;
     this.sentences = [];
     this.spokenIndex = 0;
@@ -167,6 +174,8 @@ export class TurnTakingController {
   }
 
   clearInterruptedState(): void {
+    if (this.expiry !== undefined) clearTimeout(this.expiry);
+    this.expiry = undefined;
     this.interruptedState = null;
   }
 
@@ -183,11 +192,13 @@ export class TurnTakingController {
 
     if (remaining.length > 0) {
       this.interruptedState = {
-        sentences: [...this.sentences],
+        sentences: [...remaining],
         spokenIndex: this.spokenIndex,
         remainingText: remaining.join(' ').trim(),
         interruptedAt: nowMs,
       };
+      this.expiry = setTimeout(() => this.clearInterruptedState(), 30000);
+      (this.expiry as unknown as { unref?: () => void }).unref?.();
     }
     this.sentences = [];
     this.spokenIndex = 0;
@@ -199,6 +210,9 @@ export class TurnTakingController {
    */
   handleUserUtterance(text: string, nowMs = Date.now()): TurnTakingDecision {
     const classification = classifyBargeIn(text);
+    const stop = /^(?:stop|dost|ticho|nepokracuj|zastav|nepokracujte|quiet|halt|stopp)(?: |$)/.test(normalizeText(text));
+    if (this.interruptedState && (nowMs < this.interruptedState.interruptedAt ||
+      nowMs - this.interruptedState.interruptedAt >= 30000)) this.clearInterruptedState();
 
     if (this.speaking) {
       if (classification === 'backchannel') {
@@ -209,6 +223,7 @@ export class TurnTakingController {
         };
       }
       this.interruptNow(nowMs);
+      if (stop) this.clearInterruptedState();
       return {
         action: 'interrupt-and-process',
         classification,
@@ -216,9 +231,11 @@ export class TurnTakingController {
       };
     }
 
+    if (stop) this.coordinator?.cancel();
+    if (classification === 'interrupt') this.clearInterruptedState();
     if (classification === 'resume' && this.interruptedState?.remainingText) {
       const resumeText = this.interruptedState.remainingText;
-      this.interruptedState = null;
+      this.clearInterruptedState();
       return {
         action: 'resume-previous',
         classification,

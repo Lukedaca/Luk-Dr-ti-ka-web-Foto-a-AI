@@ -1,9 +1,10 @@
 // Opt-in visitor memory.
-// Stores a compact, redacted summary only after explicit browser consent.
+// Only predefined topics and chat modes may outlive the page.
+import { classifyQuestionTopic, QUESTION_TOPIC_LABELS } from "../../../src/lib/agent-analytics.mjs";
 
 import {
   createPersonalPortfolioDataPolicy,
-  PORTFOLIO_TENANT_ID,
+  createPersonalPortfolioTenantPolicy,
   LOCAL_MEMORY_PROVIDER_ID,
 } from "./tenant-policy.mjs";
 
@@ -48,19 +49,8 @@ function visitorKey(visitorId) {
   return id ? `${VISITOR_KEY_PREFIX}${id}` : "";
 }
 
-function redactContactData(text) {
-  return String(text || "")
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[email]")
-    .replace(/(?:\+?\d[\s().-]*){7,}/g, "[telefon]")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function compactText(text, max = 240) {
-  const redacted = redactContactData(text);
-  if (redacted.length <= max) return redacted;
-  return `${redacted.slice(0, max - 1).trim()}…`;
-}
+const knownTopics = new Set(Object.values(QUESTION_TOPIC_LABELS));
+const safeMode = (mode) => ["talk", "think", "build"].includes(mode) ? mode : "talk";
 
 async function getVisitorMemory(visitorId) {
   const key = visitorKey(visitorId);
@@ -74,18 +64,20 @@ async function getVisitorMemory(visitorId) {
   }
 }
 
-async function saveVisitorMemory(visitorId, memory) {
+async function saveVisitorMemory(visitorId, memory, exists) {
   const key = visitorKey(visitorId);
   if (!key) return null;
 
+  const tenant = createPersonalPortfolioTenantPolicy();
+  if (tenant.processingMode !== "managed" || !knownTopics.has(memory?.summary)) return null;
   const policy = createPersonalPortfolioDataPolicy();
   const auth = policy.authorizeEgress({
-    tenantId: PORTFOLIO_TENANT_ID,
+    tenantId: tenant.tenantId,
     audience: "general",
     provider: LOCAL_MEMORY_PROVIDER_ID,
     purpose: "visitor-memory",
     dataClass: "visitor-content",
-    processingMode: "strict",
+    processingMode: tenant.processingMode,
   });
 
   if (!auth.allowed) {
@@ -93,82 +85,54 @@ async function saveVisitorMemory(visitorId, memory) {
     return null;
   }
 
-  const payload = JSON.stringify(memory);
-
-  // Assert no raw PII in memory payload
-  if (
-    /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(payload) ||
-    /(?:\+?\d[\s().-]*){9,}/.test(payload)
-  ) {
-    const piiAuth = policy.authorizeEgress({
-      tenantId: PORTFOLIO_TENANT_ID,
-      audience: "general",
-      provider: LOCAL_MEMORY_PROVIDER_ID,
-      purpose: "visitor-memory",
-      dataClass: "visitor-personal-data",
-      processingMode: "strict",
-    });
-    if (!piiAuth.allowed) {
-      console.warn("Visitor memory save blocked by DataPolicy: PII detected");
-      return null;
-    }
-  }
-
-  await upstashCommand(["SET", key, payload, "EX", VISITOR_TTL_DAYS * 86400]);
-  return memory;
+  // A concurrent deletion must not be undone by a late update of an existing profile.
+  const result = await upstashCommand(["SET", key, JSON.stringify(memory), "EX",
+    VISITOR_TTL_DAYS * 86400, exists ? "XX" : "NX"]);
+  return result === "OK" ? memory : null;
 }
 
 async function deleteVisitorMemory(visitorId) {
   const key = visitorKey(visitorId);
   if (!key) return false;
-  await upstashCommand(["DEL", key]);
-  return true;
+  const deleted = await upstashCommand(["DEL", key]);
+  return deleted === 1 || deleted === 0;
 }
 
-function buildMemorySummary({ messages, assistantText, mode }) {
-  const safeMessages = Array.isArray(messages) ? messages : [];
-  const lastUser = [...safeMessages].reverse().find((m) => m && m.role === "user");
-  const lastAssistant = assistantText || [...safeMessages].reverse().find((m) => m && m.role === "assistant")?.content || "";
-  const userPart = compactText(lastUser?.content || "", 260);
-  const assistantPart = compactText(lastAssistant || "", 220);
-  const modePart = mode ? `Rezim: ${mode}. ` : "";
-
-  if (!userPart && !assistantPart) return "";
-  if (!assistantPart) return `${modePart}Navstevnik resil: ${userPart}`;
-  return `${modePart}Navstevnik resil: ${userPart} Posledni odpoved agenta: ${assistantPart}`;
+function buildMemorySummary({ messages }) {
+  const question = Array.isArray(messages) ? messages.findLast((m) => m?.role === "user") : null;
+  const topic = classifyQuestionTopic(question?.content);
+  return topic ? QUESTION_TOPIC_LABELS[topic] : "";
 }
 
 function buildMemoryContext(memory) {
-  if (!memory || !memory.summary) return "";
+  // Ignore legacy free-text summaries, even when the visitor opted in.
+  if (!knownTopics.has(memory?.summary)) return "";
   return [
     "OPT-IN PAMET NAVSTEVNIKA:",
     "- Navstevnik souhlasil s ulozenim kratkeho souhrnu pro kontinuitu.",
     "- Pouzij ji jen pro lepsi navazani, nikdy ji nezminuj jako sledovani.",
-    `- Souhrn: ${compactText(memory.summary, 700)}`,
-    memory.preferences?.last_mode ? `- Posledni rezim: ${memory.preferences.last_mode}` : "",
+    `- Téma: ${memory.summary}`,
+    `- Posledni rezim: ${safeMode(memory.preferences?.last_mode)}`,
   ].filter(Boolean).join("\n");
 }
 
-async function updateVisitorMemory({ visitorId, messages, assistantText, mode }) {
+async function updateVisitorMemory({ visitorId, messages, mode, existing }) {
   const id = normalizeVisitorId(visitorId);
   if (!id) return null;
 
   const now = new Date().toISOString();
-  const existing = await getVisitorMemory(id);
-  const summary = buildMemorySummary({ messages, assistantText, mode });
+  const summary = buildMemorySummary({ messages });
+  if (!summary) return null;
   const next = {
-    first_seen: existing?.first_seen || now,
+    first_seen: Number.isFinite(Date.parse(existing?.first_seen)) ? new Date(existing.first_seen).toISOString() : now,
     last_seen: now,
-    consent_at: existing?.consent_at || now,
+    consent_at: Number.isFinite(Date.parse(existing?.consent_at)) ? new Date(existing.consent_at).toISOString() : now,
     message_count: Number(existing?.message_count || 0) + 1,
-    summary: summary || existing?.summary || "",
-    preferences: {
-      ...(existing?.preferences || {}),
-      last_mode: mode || existing?.preferences?.last_mode || "talk",
-    },
+    summary,
+    preferences: { last_mode: safeMode(mode) },
   };
 
-  return saveVisitorMemory(id, next);
+  return saveVisitorMemory(id, next, !!existing);
 }
 
 export {
