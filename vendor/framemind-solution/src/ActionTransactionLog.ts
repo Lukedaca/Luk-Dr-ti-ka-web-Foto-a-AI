@@ -1,4 +1,4 @@
-import { canWriteField } from './ClickSafety.js';
+import { canWriteField, normalizeFieldValue, type WritableField } from './ClickSafety.js';
 
 export interface ActionTransactionRecord {
   id: string;
@@ -9,7 +9,32 @@ export interface ActionTransactionRecord {
 }
 
 export interface ActionTransactionEntry extends ActionTransactionRecord {
-  undo: () => boolean;
+  /** Chybí u akcí, které vrátit neumíme. Takové se návštěvníkovi k vrácení nenabízejí. */
+  undo?: () => boolean;
+  /** Vrací-li se akce kliknutím, pozná se výsledek až ze stavu stránky. */
+  isUndone?: () => boolean;
+}
+
+/** Jak dlouho se čeká, než stránka po kliknutí překreslí svůj stav. */
+export const DEFAULT_VERIFY_TIMEOUT_MS = 800;
+
+/**
+ * Počká, až stránka dojde do očekávaného stavu. React a Vue překreslují až po
+ * skončení události, animované akordeony i později, takže kontrola hned po kliknutí
+ * by úspěšnou akci ohlásila jako neúspěch.
+ */
+export async function waitForDomState(
+  check: () => boolean,
+  timeoutMs = DEFAULT_VERIFY_TIMEOUT_MS,
+): Promise<boolean> {
+  if (check()) return true;
+  const deadline = Date.now() + timeoutMs;
+  await Promise.resolve();
+  while (!check()) {
+    if (Date.now() >= deadline) return false;
+    await new Promise<void>(resolve => { setTimeout(resolve, 25); });
+  }
+  return true;
 }
 
 export interface ActionVerificationResult {
@@ -34,7 +59,8 @@ export class ActionTransactionLog {
     tool: string;
     verified: boolean;
     reason?: string;
-    undo: () => boolean;
+    undo?: () => boolean;
+    isUndone?: () => boolean;
   }): ActionTransactionRecord {
     this.seq += 1;
     const entry: ActionTransactionEntry = {
@@ -43,7 +69,8 @@ export class ActionTransactionLog {
       timestamp: Date.now(),
       verified: input.verified,
       ...(input.reason ? { reason: input.reason } : {}),
-      undo: input.undo,
+      ...(input.undo ? { undo: input.undo } : {}),
+      ...(input.isUndone ? { isUndone: input.isUndone } : {}),
     };
     this.entries.push(entry);
     if (this.entries.length > this.maxEntries) {
@@ -53,7 +80,7 @@ export class ActionTransactionLog {
   }
 
   canUndo(): boolean {
-    return this.entries.length > 0;
+    return Boolean(this.entries[this.entries.length - 1]?.undo);
   }
 
   size(): number {
@@ -65,7 +92,21 @@ export class ActionTransactionLog {
     if (!entry) return { undone: false };
     let undone = false;
     try {
-      undone = Boolean(entry.undo());
+      undone = Boolean(entry.undo?.()) && (entry.isUndone?.() ?? true);
+    } catch {
+      undone = false;
+    }
+    return { undone, entry: this.toPublicRecord(entry) };
+  }
+
+  /** Jako rollbackLast, ale počká, až stránka návrat opravdu překreslí. */
+  async rollbackLastAsync(timeoutMs = DEFAULT_VERIFY_TIMEOUT_MS): Promise<{ undone: boolean; entry?: ActionTransactionRecord }> {
+    const entry = this.entries.pop();
+    if (!entry) return { undone: false };
+    let undone = false;
+    try {
+      undone = Boolean(entry.undo?.())
+        && (!entry.isUndone || await waitForDomState(entry.isUndone, timeoutMs));
     } catch {
       undone = false;
     }
@@ -103,17 +144,20 @@ export class ActionTransactionLog {
 }
 
 /**
- * Sets input/textarea values via native prototype descriptors so React/Vue/Next
- * controlled inputs observe the update, then dispatches input/change events.
+ * Sets input/textarea/select values via native prototype descriptors so React/Vue/Next
+ * controlled fields observe the update, then dispatches input/change events. A value the
+ * browser rejects (invalid date, out of range) leaves the field exactly as it was.
  */
 export function setFormFieldValueSafe(
-  elem: HTMLInputElement | HTMLTextAreaElement,
-  value: string,
+  elem: WritableField,
+  rawValue: string,
   scope: Record<string, any> = globalThis as Record<string, any>,
 ): ActionVerificationResult {
-  if (!elem || typeof value !== 'string' || !canWriteField(elem)) {
+  if (!elem || typeof rawValue !== 'string' || !canWriteField(elem)) {
     return { verified: false, reason: 'invalid-target-or-value' };
   }
+  const value = normalizeFieldValue(elem, rawValue);
+  if (value === null) return { verified: false, reason: 'value-not-accepted' };
   const win = scope?.window ?? (typeof globalThis.window !== 'undefined' ? globalThis.window : null);
   const tag = String((elem as any).tagName || '').toUpperCase();
 
@@ -123,12 +167,20 @@ export function setFormFieldValueSafe(
     const proto =
       tag === 'TEXTAREA'
         ? win?.HTMLTextAreaElement?.prototype
-        : win?.HTMLInputElement?.prototype;
+        : tag === 'SELECT'
+          ? win?.HTMLSelectElement?.prototype
+          : win?.HTMLInputElement?.prototype;
     const descriptor = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : undefined;
-    if (descriptor && typeof descriptor.set === 'function') {
-      descriptor.set.call(elem, value);
-    } else {
-      elem.value = value;
+    const write = (next: string) => {
+      if (descriptor && typeof descriptor.set === 'function') descriptor.set.call(elem, next);
+      else elem.value = next;
+    };
+    const previous = elem.value;
+    write(value);
+    const validity = elem.validity;
+    if (elem.value !== value || validity?.rangeUnderflow || validity?.rangeOverflow || validity?.stepMismatch) {
+      write(previous);
+      return { verified: false, reason: 'value-not-accepted' };
     }
 
     const EventCtor = win?.Event ?? (globalThis as any).Event;
@@ -153,6 +205,18 @@ export function setFormFieldValueSafe(
   return actual === value
     ? { verified: true, reason: 'value-matched' }
     : { verified: false, reason: 'value-mismatch-after-write' };
+}
+
+const ACTIVE_CLASS_RE = /(?:^|[-_])(?:active|selected|current)$/i;
+
+/** Stav záložky nebo filtru, jak ho ukazuje sama stránka. null = stránka ho neukazuje. */
+export function readSelectedState(elem: Element | null): boolean | null {
+  if (!elem || typeof elem.getAttribute !== 'function') return null;
+  const selected = elem.getAttribute('aria-selected') ?? elem.getAttribute('aria-pressed');
+  if (selected != null) return selected === 'true';
+  const current = elem.getAttribute('aria-current');
+  if (current != null) return current !== 'false';
+  return Array.from(elem.classList ?? []).some(name => ACTIVE_CLASS_RE.test(name)) ? true : null;
 }
 
 /**
@@ -198,9 +262,9 @@ export function verifyDomActionOutcome(
   }
 
   if (tool === 'switch_tab' || (typeof elem.getAttribute === 'function' && elem.getAttribute('role') === 'tab')) {
-    const selected = typeof elem.getAttribute === 'function' ? elem.getAttribute('aria-selected') : null;
+    const selected = readSelectedState(elem);
     if (selected !== null) {
-      return selected === 'true'
+      return selected
         ? { verified: true, reason: 'tab-selected-verified' }
         : { verified: false, reason: 'tab-not-selected' };
     }

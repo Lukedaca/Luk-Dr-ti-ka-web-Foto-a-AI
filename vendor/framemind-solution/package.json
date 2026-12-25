@@ -1,6 +1,6 @@
 {
   "name": "@framemind/solution",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "private": true,
   "type": "module",
   "description": "Provider-independent local orchestration, knowledge and privacy core for FrameMind agents",
@@ -22,9 +22,12 @@
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "compliance:verify": "node scripts/verify-compliance.mjs",
-    "test": "npm run build && node --test tests/*.test.mjs && npm run compliance:verify"
+    "test": "npm run build && node --test tests/*.test.mjs tests-dom/*.test.mjs && npm run compliance:verify"
   },
   "devDependencies": {
+    "jsdom": "^26.1.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "typescript": "^5.9.2"
   },
   "license": "UNLICENSED",

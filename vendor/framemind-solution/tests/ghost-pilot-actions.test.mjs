@@ -216,8 +216,7 @@ function createMockDom() {
   };
 }
 
-test('Unverified or missing controls stop dependent actions without a success cue', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+test('Unverified or missing controls stop dependent actions without a success cue', async () => {
   const { scope, makeElement } = createMockDom();
   const dispatcher = new InPageActionDispatcher();
   const tab = makeElement('button', { id: 'tab', role: 'tab', 'aria-selected': 'false' });
@@ -228,7 +227,8 @@ test('Unverified or missing controls stop dependent actions without a success cu
       { id: 'one', tool: 'switch_tab', args: { target } },
       { id: 'two', tool: 'click_element', args: { target: 'next' } },
     ], { scope, onStep: () => assert.fail('false success'), onFailed: index => failed.push(index) });
-    t.mock.timers.tick(1000);
+    // Stránka má na reakci 800 ms, teprve potom je krok neúspěšný.
+    await new Promise(resolve => setTimeout(resolve, 1000));
   }
   assert.deepEqual(failed, [0, 0]);
   assert.equal(tab.clicked, 1);
@@ -418,6 +418,8 @@ test('DOM Action Graph: collectDomInteractiveTargets & findInteractiveTargetInte
   selectorMap.set('all:[role="tab"], [data-tab], [data-filter], [data-service]', [tabAi]);
   selectorMap.set('all:details > summary', [faqSummary]);
   selectorMap.set('all:[data-fm-action], button[id]', []);
+  selectorMap.set('[data-filter="ai"]', tabAi);
+  selectorMap.set('#details-gdpr', faqDetails);
 
   const targets = collectDomInteractiveTargets(scope.document);
   assert.equal(targets.length, 3);

@@ -24,16 +24,59 @@ const COMMIT_WORDS_RE = new RegExp(
   'i',
 );
 
-export function canWriteField(el: HTMLInputElement | HTMLTextAreaElement): boolean {
+export type WritableField = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+
+const WRITABLE_INPUT_TYPES = ['text', 'search', 'email', 'tel', 'url', 'date', 'time', 'number'];
+
+export function canWriteField(el: WritableField): boolean {
   const tag = el.tagName?.toUpperCase();
-  if (tag !== 'INPUT' && tag !== 'TEXTAREA') return false;
-  if (el.isConnected === false || el.disabled || el.readOnly || el.matches?.(':disabled')) return false;
+  if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return false;
+  if (tag === 'SELECT' && (el as HTMLSelectElement).multiple) return false;
+  if (el.isConnected === false || el.disabled || (el as HTMLInputElement).readOnly || el.matches?.(':disabled')) return false;
   if (attr(el, 'aria-disabled') === 'true' || attr(el, 'aria-readonly') === 'true') return false;
   const type = (attr(el, 'type') || el.type || 'text').toLowerCase();
-  if (tag === 'INPUT' && !['text', 'search', 'email', 'tel', 'url'].includes(type)) return false;
+  if (tag === 'INPUT' && !WRITABLE_INPUT_TYPES.includes(type)) return false;
   const hints = ['autocomplete', 'name', 'id', 'aria-label', 'placeholder']
     .map(key => attr(el, key) || '').join(' ');
   return !/(?:password|heslo|one.time|otp|passcode|credit.card|card.number|cc-|cvv|cvc|iban|\bpin\b|rodne.cislo|token)/i.test(fold(hints));
+}
+
+/**
+ * Převede hodnotu od návštěvníka na tvar, který pole přijme (výběr podle popisku,
+ * české datum, desetinná čárka). null = hodnota do pole nepatří nebo není jednoznačná.
+ */
+export function normalizeFieldValue(el: WritableField, value: string): string | null {
+  const tag = el.tagName?.toUpperCase();
+  if (tag === 'SELECT') {
+    const options = Array.from((el as HTMLSelectElement).options)
+      .filter(option => !option.disabled && !(option.parentElement as HTMLOptGroupElement | null)?.disabled);
+    const exact = options.find(option => option.value === value);
+    if (exact) return exact.value;
+    const wanted = fold(value).trim();
+    if (!wanted) return null;
+    const label = (option: HTMLOptionElement) => fold(option.textContent || '').replace(/\s+/g, ' ').trim();
+    const same = options.filter(option => label(option) === wanted);
+    const found = same.length ? same : options.filter(option => label(option).includes(wanted));
+    return found.length === 1 ? found[0]!.value : null;
+  }
+  const type = tag === 'INPUT' ? (attr(el, 'type') || el.type || 'text').toLowerCase() : 'textarea';
+  const text = value.trim();
+  if (!text || !['date', 'time', 'number'].includes(type)) return value;
+  if (type === 'number') {
+    const number = text.replace(/\s/g, '').replace(',', '.');
+    return /^-?\d+(?:\.\d+)?$/.test(number) ? number : null;
+  }
+  if (type === 'time') {
+    const time = text.match(/^(\d{1,2})[:.](\d{2})$/);
+    return time && Number(time[1]) < 24 && Number(time[2]) < 60 ? `${time[1]!.padStart(2, '0')}:${time[2]}` : null;
+  }
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const czech = text.match(/^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})$/);
+  const [year, month, day] = iso ? [iso[1]!, iso[2]!, iso[3]!] : czech ? [czech[3]!, czech[2]!, czech[1]!] : [];
+  if (!year || !month || !day) return null;
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  if (date.getUTCMonth() !== Number(month) - 1 || date.getUTCDate() !== Number(day)) return null;
+  return `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
 }
 
 function fold(text: string): string {

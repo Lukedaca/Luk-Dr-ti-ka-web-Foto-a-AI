@@ -275,6 +275,15 @@ test('Fáze 4: Progressive Disclosure (anti-repetice úvodního odstavce při na
   assert.equal(turn2.text, 'Tarif Voice & Actions (7 990 Kč) obsahuje hlasový výstup.');
 });
 
+test('Částka bez vyjádření rozpočtu není rozpočet návštěvníka', async () => {
+  const { IntentEngine } = await import('../dist/index.js');
+  const slots = (text) => new IntentEngine([{ id: 'pricing', examples: ['ceník'], keywords: ['cena', 'kc'], priority: 50 }]).detect(text, { slots: {}, sourceIds: [] }).slots;
+  assert.equal(slots('Je ta cena 990 Kč měsíčně?').budgetKc, undefined);
+  assert.equal(slots('Proč je cena 4 990 Kč?').budgetKc, undefined);
+  assert.equal(slots('Mám na to 20 000 Kč, jaká je cena?').budgetKc, 20000);
+  assert.equal(slots('Cena za 8000 Kč').budgetKc, 8000);
+});
+
 test('Fáze 5: Extrakce rozpočtového slotu budgetKc z českého textu', async () => {
   const engine = createTestEngine();
   const r1 = await engine.respond({ text: 'Kolik stojí web do 10 000 Kč?', now });

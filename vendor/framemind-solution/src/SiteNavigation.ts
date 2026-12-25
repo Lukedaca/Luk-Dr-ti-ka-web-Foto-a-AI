@@ -326,6 +326,38 @@ export function collectDomSiteMenus(
   }
 }
 
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const AGENT_UI_SELECTOR = '[data-fm-agent-ui], [data-chat-panel]';
+
+/**
+ * Selektor, který v aktuální stránce ukazuje právě na tento prvek. Skutečné weby id
+ * většinou nemají, proto se cesta skládá za běhu ze živé struktury stránky.
+ */
+function liveSelectorFor(el: any, doc: any, preferred: string[] = []): string {
+  const hits = (selector: string): boolean => {
+    try { return doc.querySelector?.(selector) === el; } catch { return false; }
+  };
+  const id = String(el.getAttribute?.('id') || el.id || '').trim();
+  if (SAFE_ID_RE.test(id)) preferred = [`#${id}`, ...preferred];
+  const direct = preferred.find(hits);
+  if (direct) return direct;
+
+  const path: string[] = [];
+  for (let node = el; node?.parentElement && path.length < 40; node = node.parentElement) {
+    const nodeId = String(node.getAttribute?.('id') || '').trim();
+    if (node !== el && SAFE_ID_RE.test(nodeId)) {
+      const selector = [`#${nodeId}`, ...path].join(' > ');
+      if (hits(selector)) return selector;
+    }
+    const tag = String(node.tagName || '').toLowerCase();
+    if (tag === 'body') return hits(['body', ...path].join(' > ')) ? ['body', ...path].join(' > ') : '';
+    if (!/^[a-z][a-z0-9-]*$/.test(tag)) return '';
+    const same = Array.from(node.parentElement.children ?? []).filter((item: any) => item.tagName === node.tagName);
+    path.unshift(`${tag}:nth-of-type(${same.indexOf(node) + 1})`);
+  }
+  return '';
+}
+
 export function collectDomInteractiveTargets(
   rootDoc?: any,
   options?: { maxTargets?: number },
@@ -340,7 +372,8 @@ export function collectDomInteractiveTargets(
 
     const pushTarget = (target: InteractiveTarget) => {
       if (out.length >= max) return;
-      const cleanLabel = target.label.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+      const cleanLabel = target.label.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ')
+        .replace(/[\s+×▾▼▲▸►›»]+$/u, '').trim().slice(0, 80);
       if (!cleanLabel || cleanLabel.length < 2 || !target.selector) return;
       const dedupeKey = `${target.kind}:${target.selector}`;
       if (seen.has(dedupeKey)) return;
@@ -371,12 +404,12 @@ export function collectDomInteractiveTargets(
       const dataTab = (tab.getAttribute?.('data-tab') || '').trim();
       const dataFilter = (tab.getAttribute?.('data-filter') || '').trim();
       const dataService = (tab.getAttribute?.('data-service') || '').trim();
+      if (tab.closest?.(AGENT_UI_SELECTOR)) continue;
       const label = (tab.textContent || tab.getAttribute?.('aria-label') || dataTab || dataFilter || dataService || id).trim();
-      let selector = '';
-      if (id && /^[a-zA-Z0-9_-]+$/.test(id)) selector = `#${id}`;
-      else if (dataTab && /^[a-zA-Z0-9_-]+$/.test(dataTab)) selector = `[data-tab="${dataTab}"]`;
-      else if (dataFilter && /^[a-zA-Z0-9_-]+$/.test(dataFilter)) selector = `[data-filter="${dataFilter}"]`;
-      else if (dataService && /^[a-zA-Z0-9_-]+$/.test(dataService)) selector = `[data-service="${dataService}"]`;
+      const byData = [['data-tab', dataTab], ['data-filter', dataFilter], ['data-service', dataService]]
+        .filter(([, value]) => SAFE_ID_RE.test(value!))
+        .map(([name, value]) => `[${name}="${value}"]`);
+      const selector = liveSelectorFor(tab, doc, byData);
       if (!selector) continue;
       pushTarget({
         id: id || dataTab || dataFilter || dataService || selector,
@@ -387,13 +420,18 @@ export function collectDomInteractiveTargets(
       });
     }
 
-    // 3. Accordions / <details>
+    // 3. Accordions: <details> and buttons with aria-expanded (site menus are handled separately)
     const summaries = Array.from(doc.querySelectorAll('details > summary')) as any[];
-    summaries.forEach((summary, idx) => {
-      const details = summary.parentElement;
+    const expanders = (Array.from(doc.querySelectorAll('button[aria-expanded], [role="button"][aria-expanded]')) as any[])
+      .filter(el => !el.closest?.('nav, header, [role="menubar"]')
+        && el.getAttribute?.('aria-haspopup') == null
+        && el.getAttribute?.('role') !== 'tab');
+    [...summaries, ...expanders].forEach((summary, idx) => {
+      if (summary.closest?.(AGENT_UI_SELECTOR)) return;
+      const details = summaries.includes(summary) ? summary.parentElement : summary;
       const id = (details?.getAttribute?.('id') || details?.id || summary.getAttribute?.('id') || summary.id || '').trim();
       const label = (summary.textContent || summary.getAttribute?.('aria-label') || '').trim();
-      const selector = id && /^[a-zA-Z0-9_-]+$/.test(id) ? `#${id}` : '';
+      const selector = liveSelectorFor(details, doc);
       if (!selector) return;
       pushTarget({
         id: id || `accordion-${idx}`,
@@ -407,7 +445,7 @@ export function collectDomInteractiveTargets(
     // 4. Explicit agent action buttons
     const buttons = Array.from(doc.querySelectorAll('[data-fm-action], button[id]')) as any[];
     for (const btn of buttons) {
-      if (isUnsafeAutonomousClick(btn)) continue;
+      if (isUnsafeAutonomousClick(btn) || expanders.includes(btn) || btn.closest?.(AGENT_UI_SELECTOR)) continue;
       const id = (btn.getAttribute?.('id') || btn.id || '').trim();
       const fmAction = (btn.getAttribute?.('data-fm-action') || '').trim();
       const label = (btn.textContent || btn.getAttribute?.('aria-label') || fmAction || id).trim();
