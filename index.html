@@ -208,7 +208,7 @@
                     <h2 id="agent-title" data-en="What would you like to know?">Co vás zajímá?</h2>
                     <p data-en="You are talking to my AI agent. To contact me directly, use the details below.">Tady odpovídá můj AI agent. Přímo mně napište přes kontakt níže.</p>
                 </div>
-                <div id="hero-chat" class="agent-panel">
+                <div id="hero-chat" class="agent-panel" data-fm-agent-ui>
                     <svg class="penalty-arc" viewBox="0 0 200 40" aria-hidden="true" focusable="false"><path class="pitch-line" d="M20 40 A 90 90 0 0 1 180 40"/></svg>
                     <div class="agent-panel-head">
                         <h3>Lukáš AI</h3>
@@ -328,7 +328,7 @@
     <!-- Chat widget -->
     <div class="chat-widget fixed bottom-6 right-6 z-50">
         <button id="chatBtn" type="button" aria-label="Otevřít AI agenta">AI<span id="unreadBadge" class="hidden">0</span></button>
-        <div id="chatWindow" class="hidden absolute bottom-20 right-0 w-80 md:w-96 flex flex-col" role="dialog" aria-label="Lukáš AI">
+        <div id="chatWindow" data-fm-agent-ui class="hidden absolute bottom-20 right-0 w-80 md:w-96 flex flex-col" role="dialog" aria-label="Lukáš AI">
             <div class="widget-heading"><h3>Lukáš AI</h3><span id="chat-mode-badge">Hybridní agent</span><button id="closeChat" type="button" aria-label="Zavřít chat">×</button></div>
             <div class="widget-options"><button id="widget-speech-toggle" class="speech-output-toggle" type="button" data-speech-output="off" aria-pressed="false">Hlas vyp</button><button id="clearChat" type="button" data-en="Clear history">Smazat historii</button></div>
             <div id="messages" class="flex-1 overflow-y-auto p-4" aria-live="polite"></div><div id="quickReplies" class="px-4 pb-2 hidden"></div>
@@ -347,6 +347,6 @@
     <dialog id="photo-dialog"><button type="button" data-close-photo aria-label="Zavřít fotografii">×</button><img alt=""><p></p></dialog>
 
     <script src="/assets/personal.js?v=3" defer></script>
-    <script src="/dist/js/core.min.js?v=57" defer></script>
+    <script src="/dist/js/core.min.js?v=58" defer></script>
 </body>
 </html>

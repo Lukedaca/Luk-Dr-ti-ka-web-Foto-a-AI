@@ -292,8 +292,49 @@ export function collectDomSiteMenus(rootDoc, options) {
         return [];
     }
 }
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const AGENT_UI_SELECTOR = '[data-fm-agent-ui], [data-chat-panel]';
+/**
+ * Selektor, který v aktuální stránce ukazuje právě na tento prvek. Skutečné weby id
+ * většinou nemají, proto se cesta skládá za běhu ze živé struktury stránky.
+ */
+function liveSelectorFor(el, doc, preferred = []) {
+    var _a, _b, _c;
+    const hits = (selector) => {
+        var _a;
+        try {
+            return ((_a = doc.querySelector) === null || _a === void 0 ? void 0 : _a.call(doc, selector)) === el;
+        }
+        catch {
+            return false;
+        }
+    };
+    const id = String(((_a = el.getAttribute) === null || _a === void 0 ? void 0 : _a.call(el, 'id')) || el.id || '').trim();
+    if (SAFE_ID_RE.test(id))
+        preferred = [`#${id}`, ...preferred];
+    const direct = preferred.find(hits);
+    if (direct)
+        return direct;
+    const path = [];
+    for (let node = el; (node === null || node === void 0 ? void 0 : node.parentElement) && path.length < 40; node = node.parentElement) {
+        const nodeId = String(((_b = node.getAttribute) === null || _b === void 0 ? void 0 : _b.call(node, 'id')) || '').trim();
+        if (node !== el && SAFE_ID_RE.test(nodeId)) {
+            const selector = [`#${nodeId}`, ...path].join(' > ');
+            if (hits(selector))
+                return selector;
+        }
+        const tag = String(node.tagName || '').toLowerCase();
+        if (tag === 'body')
+            return hits(['body', ...path].join(' > ')) ? ['body', ...path].join(' > ') : '';
+        if (!/^[a-z][a-z0-9-]*$/.test(tag))
+            return '';
+        const same = Array.from((_c = node.parentElement.children) !== null && _c !== void 0 ? _c : []).filter((item) => item.tagName === node.tagName);
+        path.unshift(`${tag}:nth-of-type(${same.indexOf(node) + 1})`);
+    }
+    return '';
+}
 export function collectDomInteractiveTargets(rootDoc, options) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q;
     try {
         const doc = rootDoc !== null && rootDoc !== void 0 ? rootDoc : (typeof document !== 'undefined' ? document : null);
         if (!doc || typeof doc.querySelectorAll !== 'function')
@@ -304,7 +345,8 @@ export function collectDomInteractiveTargets(rootDoc, options) {
         const pushTarget = (target) => {
             if (out.length >= max)
                 return;
-            const cleanLabel = target.label.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+            const cleanLabel = target.label.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ')
+                .replace(/[\s+×▾▼▲▸►›»]+$/u, '').trim().slice(0, 80);
             if (!cleanLabel || cleanLabel.length < 2 || !target.selector)
                 return;
             const dedupeKey = `${target.kind}:${target.selector}`;
@@ -336,16 +378,13 @@ export function collectDomInteractiveTargets(rootDoc, options) {
             const dataTab = (((_g = tab.getAttribute) === null || _g === void 0 ? void 0 : _g.call(tab, 'data-tab')) || '').trim();
             const dataFilter = (((_h = tab.getAttribute) === null || _h === void 0 ? void 0 : _h.call(tab, 'data-filter')) || '').trim();
             const dataService = (((_j = tab.getAttribute) === null || _j === void 0 ? void 0 : _j.call(tab, 'data-service')) || '').trim();
-            const label = (tab.textContent || ((_k = tab.getAttribute) === null || _k === void 0 ? void 0 : _k.call(tab, 'aria-label')) || dataTab || dataFilter || dataService || id).trim();
-            let selector = '';
-            if (id && /^[a-zA-Z0-9_-]+$/.test(id))
-                selector = `#${id}`;
-            else if (dataTab && /^[a-zA-Z0-9_-]+$/.test(dataTab))
-                selector = `[data-tab="${dataTab}"]`;
-            else if (dataFilter && /^[a-zA-Z0-9_-]+$/.test(dataFilter))
-                selector = `[data-filter="${dataFilter}"]`;
-            else if (dataService && /^[a-zA-Z0-9_-]+$/.test(dataService))
-                selector = `[data-service="${dataService}"]`;
+            if ((_k = tab.closest) === null || _k === void 0 ? void 0 : _k.call(tab, AGENT_UI_SELECTOR))
+                continue;
+            const label = (tab.textContent || ((_l = tab.getAttribute) === null || _l === void 0 ? void 0 : _l.call(tab, 'aria-label')) || dataTab || dataFilter || dataService || id).trim();
+            const byData = [['data-tab', dataTab], ['data-filter', dataFilter], ['data-service', dataService]]
+                .filter(([, value]) => SAFE_ID_RE.test(value))
+                .map(([name, value]) => `[${name}="${value}"]`);
+            const selector = liveSelectorFor(tab, doc, byData);
             if (!selector)
                 continue;
             pushTarget({
@@ -356,14 +395,23 @@ export function collectDomInteractiveTargets(rootDoc, options) {
                 tool: 'switch_tab',
             });
         }
-        // 3. Accordions / <details>
+        // 3. Accordions: <details> and buttons with aria-expanded (site menus are handled separately)
         const summaries = Array.from(doc.querySelectorAll('details > summary'));
-        summaries.forEach((summary, idx) => {
+        const expanders = Array.from(doc.querySelectorAll('button[aria-expanded], [role="button"][aria-expanded]'))
+            .filter(el => {
             var _a, _b, _c;
-            const details = summary.parentElement;
-            const id = (((_a = details === null || details === void 0 ? void 0 : details.getAttribute) === null || _a === void 0 ? void 0 : _a.call(details, 'id')) || (details === null || details === void 0 ? void 0 : details.id) || ((_b = summary.getAttribute) === null || _b === void 0 ? void 0 : _b.call(summary, 'id')) || summary.id || '').trim();
-            const label = (summary.textContent || ((_c = summary.getAttribute) === null || _c === void 0 ? void 0 : _c.call(summary, 'aria-label')) || '').trim();
-            const selector = id && /^[a-zA-Z0-9_-]+$/.test(id) ? `#${id}` : '';
+            return !((_a = el.closest) === null || _a === void 0 ? void 0 : _a.call(el, 'nav, header, [role="menubar"]'))
+                && ((_b = el.getAttribute) === null || _b === void 0 ? void 0 : _b.call(el, 'aria-haspopup')) == null
+                && ((_c = el.getAttribute) === null || _c === void 0 ? void 0 : _c.call(el, 'role')) !== 'tab';
+        });
+        [...summaries, ...expanders].forEach((summary, idx) => {
+            var _a, _b, _c, _d;
+            if ((_a = summary.closest) === null || _a === void 0 ? void 0 : _a.call(summary, AGENT_UI_SELECTOR))
+                return;
+            const details = summaries.includes(summary) ? summary.parentElement : summary;
+            const id = (((_b = details === null || details === void 0 ? void 0 : details.getAttribute) === null || _b === void 0 ? void 0 : _b.call(details, 'id')) || (details === null || details === void 0 ? void 0 : details.id) || ((_c = summary.getAttribute) === null || _c === void 0 ? void 0 : _c.call(summary, 'id')) || summary.id || '').trim();
+            const label = (summary.textContent || ((_d = summary.getAttribute) === null || _d === void 0 ? void 0 : _d.call(summary, 'aria-label')) || '').trim();
+            const selector = liveSelectorFor(details, doc);
             if (!selector)
                 return;
             pushTarget({
@@ -377,11 +425,11 @@ export function collectDomInteractiveTargets(rootDoc, options) {
         // 4. Explicit agent action buttons
         const buttons = Array.from(doc.querySelectorAll('[data-fm-action], button[id]'));
         for (const btn of buttons) {
-            if (isUnsafeAutonomousClick(btn))
+            if (isUnsafeAutonomousClick(btn) || expanders.includes(btn) || ((_m = btn.closest) === null || _m === void 0 ? void 0 : _m.call(btn, AGENT_UI_SELECTOR)))
                 continue;
-            const id = (((_l = btn.getAttribute) === null || _l === void 0 ? void 0 : _l.call(btn, 'id')) || btn.id || '').trim();
-            const fmAction = (((_m = btn.getAttribute) === null || _m === void 0 ? void 0 : _m.call(btn, 'data-fm-action')) || '').trim();
-            const label = (btn.textContent || ((_o = btn.getAttribute) === null || _o === void 0 ? void 0 : _o.call(btn, 'aria-label')) || fmAction || id).trim();
+            const id = (((_o = btn.getAttribute) === null || _o === void 0 ? void 0 : _o.call(btn, 'id')) || btn.id || '').trim();
+            const fmAction = (((_p = btn.getAttribute) === null || _p === void 0 ? void 0 : _p.call(btn, 'data-fm-action')) || '').trim();
+            const label = (btn.textContent || ((_q = btn.getAttribute) === null || _q === void 0 ? void 0 : _q.call(btn, 'aria-label')) || fmAction || id).trim();
             let selector = '';
             if (fmAction && /^[a-zA-Z0-9_-]+$/.test(fmAction))
                 selector = `[data-fm-action="${fmAction}"]`;

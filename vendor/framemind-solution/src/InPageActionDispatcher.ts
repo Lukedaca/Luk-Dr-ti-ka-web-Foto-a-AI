@@ -1,11 +1,14 @@
 import type { ResolvedAction } from './types.js';
-import { canWriteField, isUnsafeAutonomousClick } from './ClickSafety.js';
+import { canWriteField, isUnsafeAutonomousClick, normalizeFieldValue, type WritableField } from './ClickSafety.js';
 import {
   ActionTransactionLog,
   querySelectorDeep,
+  readSelectedState,
   setFormFieldValueSafe,
   verifyDomActionOutcome,
+  waitForDomState,
   type ActionTransactionRecord,
+  type ActionVerificationResult,
 } from './ActionTransactionLog.js';
 
 export interface HighlightOptions {
@@ -31,6 +34,14 @@ export interface ClickOptions {
   durationMs?: number;
   autoUnfold?: boolean;
   calloutLabel?: string;
+  /** Jen clickElementAsync: jak dlouho čekat na změnu stavu stránky. */
+  verifyTimeoutMs?: number;
+}
+
+/** Provedené kliknutí, u kterého se teprve pozná, jestli na něj stránka zareagovala. */
+interface ClickAttempt {
+  verify: () => ActionVerificationResult;
+  commit: (verification: ActionVerificationResult) => void;
 }
 
 export interface FillFieldOptions {
@@ -78,6 +89,8 @@ export interface DeicticSearchOptions {
   root?: Element | string;
   includeHidden?: boolean;
   minScore?: number;
+  /** Hledá se doklad k odpovědi: samotná částka nebo čas na více místech stránky nestačí. */
+  evidence?: boolean;
 }
 
 export interface DeicticHighlightOptions extends DeicticSearchOptions {
@@ -279,7 +292,7 @@ function visualPointer(input: CrossPageActionPayload): CrossPageActionPayload | 
 const DEFAULT_INTERRUPT_EVENTS = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
 const DEFAULT_IGNORE_SELECTOR = '[data-chat-panel], #chatbot-tour-hud, .chatbot-tour-overlay, #chatbot-ghost-cursor, [data-fm-agent-ui]';
 
-const SAFE_SELECTOR_REGEX = /^[a-zA-Z0-9_\-\.\#\s\[\]=\'\"*:,>+~]+$/;
+const SAFE_SELECTOR_REGEX = /^(?:[a-zA-Z0-9_\-\.\#\s\[\]=\'\"*:,>+~]|:nth-of-type\(\d{1,4}\))+$/;
 
 export class InterruptWatcher {
   private active = false;
@@ -338,6 +351,31 @@ export class InterruptWatcher {
   }
 }
 
+const CURRENCY_WORDS = new Set(['kc', 'czk', 'eur']);
+const DEICTIC_ITEM_SELECTOR = 'li, tr, article, details, section, .card, .price-card';
+const DEICTIC_BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, dt, dd, td, th, summary, blockquote, figcaption';
+
+/** Pozice fráze v textu. „4 990 Kč“ se nesmí najít uvnitř „14 990 Kč“. */
+function findPhrase(text: string, phrase: string, from = 0): number {
+  if (!phrase) return -1;
+  for (let at = text.indexOf(phrase, from); at >= 0; at = text.indexOf(phrase, at + 1)) {
+    const cutsNumber = (/^\d/.test(phrase) && /\d$/.test(text.slice(0, at)))
+      || (/^\d{3}(?!\d)/.test(phrase) && /(?:^|\D)\d{1,3} $/.test(text.slice(0, at)))
+      || (/\d$/.test(phrase) && /^(?:\d| \d{3}(?!\d))/.test(text.slice(at + phrase.length)));
+    if (!cutsNumber) return at;
+  }
+  return -1;
+}
+
+/** Významová slova věty. Částka „14 990“ je jedno číslo, ne slova „14“ a „990“. */
+function deicticWords(text: string): string[] {
+  return text
+    .replace(/(?<!\d)\d{1,3}(?: \d{3})+(?!\d)/g, (amount) => amount.replace(/ /g, ''))
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(' ')
+    .filter((w) => w.length >= 2 && !DEICTIC_STOP_WORDS.has(w));
+}
+
 export class InPageActionDispatcher {
   readonly transactions = new ActionTransactionLog();
   private activeTimers = new Map<Element, any>();
@@ -350,6 +388,7 @@ export class InPageActionDispatcher {
   private compareTimer: any = null;
   private interruptWatcher = new InterruptWatcher();
   private chainId = 0;
+  private epoch = 0;
 
   private getDocument(scope: Record<string, any> = globalThis as Record<string, any>): Document | null {
     if (typeof scope.document !== 'undefined') return scope.document as Document;
@@ -459,6 +498,23 @@ export class InPageActionDispatcher {
     };
   }
 
+  /** Obsah rozbalený kliknutím se může objevit až po překreslení; teprve potom jde k němu posunout. */
+  private scrollOnceVisible(elem: Element, unfold: UnfoldResult, options: ScrollIntoViewOptions, scope?: Record<string, any>): void {
+    if (!unfold.steps.some((step) => step.kind !== 'details')) return;
+    const win = this.getWindow(scope);
+    const visible = (): boolean => {
+      for (let node: Element | null = elem; node; node = node.parentElement ?? null) {
+        if (node.hasAttribute?.('hidden') || win?.getComputedStyle?.(node)?.display === 'none') return false;
+      }
+      return elem.isConnected !== false;
+    };
+    if (visible()) return;
+    const epoch = this.epoch;
+    void waitForDomState(visible).then((shown) => {
+      if (shown && epoch === this.epoch) elem.scrollIntoView?.(options);
+    });
+  }
+
   highlightElement(
     target: string | Element,
     options: HighlightOptions = {},
@@ -467,13 +523,18 @@ export class InPageActionDispatcher {
     const elem = this.findTargetElement(target, scope);
     if (!elem) return false;
 
-    if (options.autoUnfold !== false) {
-      this.unfoldAncestors(elem, scope);
-    }
-
     const pulseClass = options.pulseClass ?? 'fm-highlight-pulse';
     const durationMs = options.durationMs ?? 2500;
     const shouldScroll = options.scroll ?? true;
+    const scrollOptions: ScrollIntoViewOptions = {
+      behavior: options.scrollBehavior ?? 'smooth',
+      block: options.scrollBlock ?? 'center',
+    };
+
+    if (options.autoUnfold !== false) {
+      const unfold = this.unfoldAncestors(elem, scope);
+      if (shouldScroll) this.scrollOnceVisible(elem, unfold, scrollOptions, scope);
+    }
 
     // Clear existing timer if element was already highlighted
     const existingTimer = this.activeTimers.get(elem);
@@ -485,10 +546,7 @@ export class InPageActionDispatcher {
     elem.classList.add(pulseClass);
 
     if (shouldScroll && typeof elem.scrollIntoView === 'function') {
-      elem.scrollIntoView({
-        behavior: options.scrollBehavior ?? 'smooth',
-        block: options.scrollBlock ?? 'center',
-      });
+      elem.scrollIntoView(scrollOptions);
     }
 
     if (options.calloutLabel) {
@@ -546,11 +604,66 @@ export class InPageActionDispatcher {
     return false;
   }
 
+  /**
+   * Klikne a výsledek ověří hned. Stačí jen tam, kde stránka mění stav synchronně;
+   * na webech v Reactu nebo s animací vrátí false i po úspěchu. Agenti proto používají
+   * clickElementAsync.
+   */
   clickElement(
     target: string | Element,
     options: ClickOptions = {},
     scope?: Record<string, any>,
   ): boolean {
+    const attempt = this.beginClick(target, options, scope);
+    if (typeof attempt === 'boolean') return attempt;
+    const verification = attempt.verify();
+    if (!verification.verified) return false;
+    attempt.commit(verification);
+    return true;
+  }
+
+  /** Klikne a počká, až stránka změnu opravdu ukáže. true = ověřeno na stránce. */
+  async clickElementAsync(
+    target: string | Element,
+    options: ClickOptions = {},
+    scope?: Record<string, any>,
+  ): Promise<boolean> {
+    return this.clickAndVerify(target, options, scope);
+  }
+
+  private clickAndVerify(
+    target: string | Element,
+    options: ClickOptions,
+    scope?: Record<string, any>,
+  ): boolean | Promise<boolean> {
+    const attempt = this.beginClick(target, options, scope);
+    if (typeof attempt === 'boolean') return attempt;
+    const immediate = attempt.verify();
+    if (immediate.verified) {
+      attempt.commit(immediate);
+      return true;
+    }
+    const epoch = this.epoch;
+    return waitForDomState(() => attempt.verify().verified, options.verifyTimeoutMs).then((verified) => {
+      // Agent se mezitím uklidil (nová konverzace, odchod ze stránky): nic nezapisovat.
+      if (verified && epoch === this.epoch) attempt.commit(attempt.verify());
+      return verified;
+    });
+  }
+
+  /** Ostatní záložky nebo filtry ze stejné skupiny. */
+  private tabGroup(elem: Element): Element[] {
+    const list = elem.closest?.('[role="tablist"]');
+    const items = list ? list.querySelectorAll('[role="tab"]') : elem.parentElement?.children;
+    return Array.from(items ?? []).filter(item => item !== elem);
+  }
+
+  /** false = nekliknuto, true = už je v požadovaném stavu. */
+  private beginClick(
+    target: string | Element,
+    options: ClickOptions,
+    scope?: Record<string, any>,
+  ): ClickAttempt | boolean {
     const elem = this.findTargetElement(target, scope) as HTMLElement | null;
     if (!elem) return false;
     // Odeslání, souhlas, platba, mazání, přihlášení: nikdy za návštěvníka (ClickSafety).
@@ -563,10 +676,13 @@ export class InPageActionDispatcher {
     const prevOpen = detailsParent ? Boolean(detailsParent.open) : undefined;
     const prevExpanded = typeof elem.getAttribute === 'function' ? elem.getAttribute('aria-expanded') : null;
     const tool = options.expected ?? 'click_element';
-    const selected = elem.getAttribute?.('aria-selected');
-    if (tool === 'switch_tab' && selected == null) return false;
+    const isTab = tool === 'switch_tab' || elem.getAttribute?.('role') === 'tab';
+    const selected = isTab ? readSelectedState(elem) : null;
+    const previousTab = isTab ? this.tabGroup(elem).find(item => readSelectedState(item) === true) : undefined;
+    // Bez viditelného stavu by se výsledek nedal ověřit, tak se ani neklikne.
+    if (tool === 'switch_tab' && selected === null && !previousTab) return false;
     if (tool === 'open_accordion' && !detailsParent && prevExpanded === null) return false;
-    if ((tool === 'switch_tab' && selected === 'true')
+    if ((tool === 'switch_tab' && selected === true)
       || (tool === 'open_accordion' && (prevOpen || prevExpanded === 'true'))) return true;
 
     if (options.autoUnfold !== false) {
@@ -587,30 +703,54 @@ export class InPageActionDispatcher {
     }
 
     const outcome = detailsParent ? 'open_accordion' : tool;
-    const verification = verifyDomActionOutcome(outcome, elem);
-    if (!verification.verified) return false;
-    this.transactions.record({
-      tool: outcome,
-      verified: verification.verified,
-      reason: verification.reason,
-      undo: () => {
-        if (detailsParent && typeof prevOpen === 'boolean') {
-          detailsParent.open = prevOpen;
-          return true;
+    const id = elem.getAttribute?.('id');
+    // Překreslení může prvek nahradit novým se stejným id nebo selektorem.
+    const live = (item: Element, selector?: string | null): Element =>
+      item.isConnected === false && selector ? this.findTargetElement(selector, scope) ?? item : item;
+    const current = () => live(elem, typeof target === 'string' ? target : id);
+    const isExpanded = () => current().getAttribute?.('aria-expanded') === 'true';
+    const previousTabId = previousTab?.getAttribute?.('id');
+
+    const undoFor = (): { undo?: () => boolean; isUndone?: () => boolean } => {
+      const press = (item: Element) => {
+        if (isUnsafeAutonomousClick(item)) return false;
+        (item as HTMLElement).click();
+        return true;
+      };
+      if (detailsParent) {
+        return { undo: () => { detailsParent.open = Boolean(prevOpen); return true; } };
+      }
+      if (prevExpanded === 'false' && isExpanded()) {
+        return { undo: () => isExpanded() && press(current()), isUndone: () => !isExpanded() };
+      }
+      if (previousTab) {
+        const previous = () => live(previousTab, previousTabId);
+        return {
+          undo: () => readSelectedState(current()) === true && press(previous()),
+          isUndone: () => readSelectedState(previous()) === true,
+        };
+      }
+      return {};
+    };
+
+    return {
+      verify: () => verifyDomActionOutcome(outcome, current()),
+      commit: (verification) => {
+        this.transactions.record({
+          tool: outcome,
+          verified: verification.verified,
+          reason: verification.reason,
+          ...undoFor(),
+        });
+        if (options.highlight !== false) {
+          const hlOpts: HighlightOptions = { scroll: false, autoUnfold: false };
+          if (options.pulseClass !== undefined) hlOpts.pulseClass = options.pulseClass;
+          if (options.durationMs !== undefined) hlOpts.durationMs = options.durationMs;
+          if (options.calloutLabel !== undefined) hlOpts.calloutLabel = options.calloutLabel;
+          this.highlightElement(current(), hlOpts, scope);
         }
-        return false;
       },
-    });
-
-    if (options.highlight !== false) {
-      const hlOpts: HighlightOptions = { scroll: false, autoUnfold: false };
-      if (options.pulseClass !== undefined) hlOpts.pulseClass = options.pulseClass;
-      if (options.durationMs !== undefined) hlOpts.durationMs = options.durationMs;
-      if (options.calloutLabel !== undefined) hlOpts.calloutLabel = options.calloutLabel;
-      this.highlightElement(elem, hlOpts, scope);
-    }
-
-    return true;
+    };
   }
 
   fillField(
@@ -619,8 +759,10 @@ export class InPageActionDispatcher {
     options: FillFieldOptions = {},
     scope?: Record<string, any>,
   ): boolean {
-    const elem = this.findTargetElement(target, scope) as HTMLInputElement | HTMLTextAreaElement | null;
+    const elem = this.findTargetElement(target, scope) as WritableField | null;
     if (!elem || typeof value !== 'string' || !canWriteField(elem)) return false;
+    const written = normalizeFieldValue(elem, value);
+    if (written === null) return false;
 
     if (options.autoUnfold !== false) {
       this.unfoldAncestors(elem, scope);
@@ -631,18 +773,18 @@ export class InPageActionDispatcher {
     }
 
     const previousValue = typeof elem.value === 'string' ? elem.value : '';
-    const writeResult = setFormFieldValueSafe(elem, value, scope);
+    const writeResult = setFormFieldValueSafe(elem, written, scope);
     if (!writeResult.verified) {
       return false;
     }
 
-    const verification = verifyDomActionOutcome('fill_field', elem, { value });
+    const verification = verifyDomActionOutcome('fill_field', elem, { value: written });
     if (!verification.verified) return false;
     this.transactions.record({
       tool: 'fill_field',
       verified: verification.verified,
       reason: verification.reason,
-      undo: () => elem.value === value && setFormFieldValueSafe(elem, previousValue, scope).verified,
+      undo: () => elem.value === written && setFormFieldValueSafe(elem, previousValue, scope).verified,
     });
 
     if (options.highlight !== false) {
@@ -855,7 +997,7 @@ export class InPageActionDispatcher {
     if (!map.text) return null;
 
     // 1. Direct substring or quoted phrase match (highest precision)
-    const exactIdx = map.text.indexOf(foldedTarget);
+    const exactIdx = findPhrase(map.text, foldedTarget);
     if (exactIdx >= 0 && foldedTarget.length >= 3) {
       const exactMatch = this.createDeicticMatch(
         doc,
@@ -869,29 +1011,22 @@ export class InPageActionDispatcher {
     }
 
     // 2. Sentence-level granular scoring by content words & numeric tokens
-    const queryWords = foldedTarget
-      .replace(/[^a-z0-9]+/g, ' ')
-      .split(' ')
-      .filter((w) => w.length >= 2 && !DEICTIC_STOP_WORDS.has(w));
+    const queryWords = deicticWords(foldedTarget);
     if (queryWords.length === 0) return null;
 
     const minScore = options.minScore ?? 80;
-    let bestMatch: DeicticMatchResult | null = null;
+    type Segment = { start: number; end: number; score: number; valueOnly: boolean };
 
-    const sentenceRegex = /[^.!?;\n]+(?:[.!?](?=\s|$)|$)/g;
-    let m: RegExpExecArray | null;
-    while ((m = sentenceRegex.exec(map.text)) !== null) {
-      const sentenceText = m[0];
-      const sStart = m.index;
-      const sEnd = sStart + sentenceText.length;
-      const candidateWords = sentenceText
-        .replace(/[^a-z0-9]+/g, ' ')
-        .split(' ')
-        .filter((w) => w.length >= 2 && !DEICTIC_STOP_WORDS.has(w));
-      if (candidateWords.length === 0) continue;
+    const scoreSegment = (from: number, to: number): Segment | null => {
+      // Mezera na začátku patří ještě předchozímu prvku, zvýraznil by se vedlejší odstavec.
+      const start = from + (map.text.slice(from, to).match(/^\s*/)?.[0].length ?? 0);
+      const sentenceText = map.text.slice(start, to).trimEnd();
+      const candidateWords = deicticWords(sentenceText);
+      if (candidateWords.length === 0) return null;
 
       let hits = 0;
       let numericBonus = 0;
+      let contextHits = 0;
       for (const qw of queryWords) {
         const isNum = /^\d+$/.test(qw);
         const matched = candidateWords.some((cw) => {
@@ -906,20 +1041,69 @@ export class InPageActionDispatcher {
         if (matched) {
           hits++;
           if (isNum) numericBonus += 65;
+          else if (!CURRENCY_WORDS.has(qw)) contextHits++;
         }
       }
 
       const requiredHits = queryWords.length <= 2 ? queryWords.length : Math.ceil(queryWords.length * 0.65);
-      if (hits < requiredHits) continue;
+      if (hits < requiredHits) return null;
+      // Dlouhý blok bez teček obsahuje běžná slova věty vždycky; důkaz to není.
+      if (options.evidence && hits * 4 < candidateWords.length) return null;
 
       const score = hits * 110 + numericBonus - Math.max(0, candidateWords.length - hits) * 2;
-      if (score >= minScore && (!bestMatch || score > bestMatch.score)) {
-        const candidate = this.createDeicticMatch(doc, root, map, sStart, sEnd, score);
-        if (candidate) bestMatch = candidate;
+      return score >= minScore
+        ? { start, end: start + sentenceText.length, score, valueOnly: contextHits === 0 }
+        : null;
+    };
+
+    const pickBest = (segments: Array<Segment | null>): DeicticMatchResult | null => {
+      const found = segments.filter((segment): segment is Segment => segment !== null);
+      const best = found.reduce<Segment | null>((top, segment) => (!top || segment.score > top.score ? segment : top), null);
+      if (!best) return null;
+      // Samotná částka nebo čas na více místech stránky není důkaz, že jde o tutéž věc.
+      if (options.evidence && best.valueOnly && found.length > 1) return null;
+      return this.createDeicticMatch(doc, root, map, best.start, best.end, best.score);
+    };
+
+    // Věta nesmí spojit dvě položky seznamu nebo dvě karty ceníku, proto se nejdřív hledá
+    // uvnitř položek. Teprve když nic nesedí, zkusí se věta přes jejich hranice.
+    // Úplně první je jeden odstavec nebo nadpis: bez tečky by splynul s tím, co je kolem.
+    const breaksBetween = (selector: string): number[] => {
+      const ownerOf = new Map<Element, Element | null>();
+      const breaks: number[] = [];
+      let previous: Element | null | undefined;
+      map.positions.forEach(({ element }, index) => {
+        let owner = ownerOf.get(element);
+        if (owner === undefined) {
+          owner = typeof element.closest === 'function' ? element.closest(selector) : null;
+          ownerOf.set(element, owner);
+        }
+        if (index > 0 && owner !== previous) breaks.push(index);
+        previous = owner;
+      });
+      return breaks;
+    };
+    const itemBreaks = breaksBetween(DEICTIC_ITEM_SELECTOR);
+    const blockBreaks = breaksBetween(DEICTIC_BLOCK_SELECTOR);
+
+    const whole: Array<[number, number]> = [];
+    const items: Array<[number, number]> = [];
+    const blocks: Array<[number, number]> = [];
+    const sentenceRegex = /[^.!?;\n]+(?:[.!?](?=\s|$)|$)/g;
+    let m: RegExpExecArray | null;
+    while ((m = sentenceRegex.exec(map.text)) !== null) {
+      const from = m.index;
+      const to = from + m[0].length;
+      whole.push([from, to]);
+      for (const [breaks, target] of [[itemBreaks, items], [blockBreaks, blocks]] as const) {
+        const cuts = [from, ...breaks.filter((at) => at > from && at < to), to];
+        for (let i = 0; i + 1 < cuts.length; i++) target.push([cuts[i]!, cuts[i + 1]!]);
       }
     }
-
-    return bestMatch;
+    const score = (ranges: Array<[number, number]>) => ranges.map(([from, to]) => scoreSegment(from, to));
+    return pickBest(score(blocks).filter((segment) => !segment?.valueOnly))
+      ?? pickBest(score(items))
+      ?? pickBest(score(whole).filter((segment) => !segment?.valueOnly));
   }
 
   clearDeicticHighlights(highlightName = 'framemind-source', scope?: Record<string, any>): void {
@@ -947,6 +1131,7 @@ export class InPageActionDispatcher {
     };
     if (options.root !== undefined) searchOpts.root = options.root;
     if (options.minScore !== undefined) searchOpts.minScore = options.minScore;
+    if (options.evidence !== undefined) searchOpts.evidence = options.evidence;
 
     const match = this.findDeicticTextMatch(queryOrQuote, searchOpts, scope);
     if (!match) return null;
@@ -989,10 +1174,9 @@ export class InPageActionDispatcher {
 
     if (options.scroll !== false && typeof match.subElement.scrollIntoView === 'function') {
       const reduceMotion = win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-      match.subElement.scrollIntoView({
-        behavior: reduceMotion ? 'auto' : 'smooth',
-        block: 'center',
-      });
+      const scrollOptions: ScrollIntoViewOptions = { behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' };
+      match.subElement.scrollIntoView(scrollOptions);
+      this.scrollOnceVisible(match.subElement, { unfolded: true, steps: match.unfoldedSteps }, scrollOptions, scope);
     }
 
     const durationMs = options.durationMs ?? 4000;
@@ -1035,22 +1219,29 @@ export class InPageActionDispatcher {
       }
     }
 
-    // 2. Price / time / category anchors (e.g. "4 990 Kč", "16:30", "U-9")
-    const anchorRegex = /\b(?:\d{1,3}(?:\s?\d{3})*\s*(?:Kč|CZK|EUR|€)|\d{1,2}:\d{2}|U-\d{1,2})\b/gi;
-    let anchorMatch: RegExpExecArray | null;
-    while ((anchorMatch = anchorRegex.exec(raw)) !== null) {
-      candidates.push(anchorMatch[0]);
-    }
-
-    // 3. Individual sentences of the answer
+    // 2. Individual sentences of the answer
     const sentences = raw
       .split(/(?<=[.!?])\s+/)
       .map((s) => s.trim())
       .filter((s) => s.length >= 12);
     candidates.push(...sentences);
 
+    // 3. Price / time / category anchors (e.g. "4 990 Kč", "16:30", "U-9"). Only when the
+    // page shows the value exactly once, otherwise it could point at a different item.
+    const anchorRegex = /(?<![\p{L}\d])(?:\d{1,3}(?:\s?\d{3})*\s*(?:Kč|CZK|EUR|€)|\d{1,2}:\d{2}|U-\d{1,2})(?![\p{L}\d])/giu;
+    const doc = this.getDocument(scope);
+    const root = typeof options.root === 'string'
+      ? this.findTargetElement(options.root, scope)
+      : options.root ?? doc?.querySelector?.('main') ?? doc?.body;
+    const pageText = root ? this.buildDeicticTextMap(root, scope ? { scope } : {}).text : '';
+    for (const [anchor] of raw.matchAll(anchorRegex)) {
+      const folded = foldDeicticText(anchor);
+      const first = findPhrase(pageText, folded);
+      if (first >= 0 && findPhrase(pageText, folded, first + 1) < 0) candidates.push(anchor);
+    }
+
     for (const candidate of candidates) {
-      const match = this.highlightTextRange(candidate, options, scope);
+      const match = this.highlightTextRange(candidate, { ...options, evidence: true }, scope);
       if (match) return match;
     }
 
@@ -1148,7 +1339,7 @@ export class InPageActionDispatcher {
       if (settled || elapsed >= maxWaitMs) {
         cancelled = true;
         if (options.clickOnLock) {
-          this.clickElement(elem, { highlight: true, scroll: false }, scope);
+          void this.clickElementAsync(elem, { highlight: true, scroll: false }, scope);
         }
         if (options.calloutLabel) {
           this.showFovealCallout(elem, options.calloutLabel, {}, scope);
@@ -1282,9 +1473,11 @@ export class InPageActionDispatcher {
       let elem = this.findTargetElement(rawTarget, scope);
       if (!elem && typeof rawTarget === 'string') {
         const deictic = this.findDeicticTextMatch(rawTarget, { includeHidden: true }, scope);
-        elem = deictic?.containerElement ?? deictic?.subElement ?? null;
+        elem = [deictic?.containerElement, deictic?.subElement]
+          .find(found => found && !resolved.some(item => item.element === found)) ?? null;
       }
-      if (!elem) return;
+      // Tutéž věc nejde porovnat samu se sebou.
+      if (!elem || resolved.some(item => item.element === elem)) return;
 
       if (options.autoUnfold !== false) {
         this.unfoldAncestors(elem, scope);
@@ -1466,13 +1659,32 @@ export class InPageActionDispatcher {
           .filter(Boolean);
         if (parts.length < 2) return false;
         const handle = this.compareElements(parts, {}, scope);
-        return Boolean(handle);
+        if (handle.items.length >= 2) return true;
+        handle.clear();
+        return false;
       }
       default: {
         // Broadcast custom event for framework listeners
         return this.dispatchCustomEvent(`framemind:action:${action.tool}`, action.args, undefined, scope);
       }
     }
+  }
+
+  /** Jako dispatchAction, ale u kliknutí počká, až stránka změnu ukáže. */
+  async dispatchActionAsync(
+    action: ResolvedAction,
+    scope?: Record<string, any>,
+  ): Promise<boolean> {
+    return this.dispatchStep(action, scope);
+  }
+
+  /** Čeká se jen u kliknutí, na které stránka ještě nezareagovala. */
+  private dispatchStep(action: ResolvedAction, scope?: Record<string, any>): boolean | Promise<boolean> {
+    if (action.tool !== 'click_element' && action.tool !== 'switch_tab' && action.tool !== 'open_accordion') {
+      return this.dispatchAction(action, scope);
+    }
+    const selector = action.args.selector || action.args.target || action.args.id;
+    return selector ? this.clickAndVerify(selector, { expected: action.tool }, scope) : false;
   }
 
   runActionChain(
@@ -1519,23 +1731,13 @@ export class InPageActionDispatcher {
       if (!step || cancelled || id !== this.chainId) return;
       const stepDelay = index === 0 ? (step.delayMs ?? 0) : (step.delayMs ?? defaultStepDelayMs);
 
-      const execTimer = setTimeout(() => {
-        this.chainTimers.delete(execTimer);
+      const finish = (done: boolean, target: Element | null) => {
         if (cancelled || id !== this.chainId) return;
-        let target: Element | null;
-        try {
-          target = this.resolveActionTarget(step.action, options.scope);
-          if (!this.dispatchAction(step.action, options.scope)) {
-            cancelAll();
-            options.onFailed?.(index);
-            return;
-          }
-        } catch {
+        if (!done) {
           cancelAll();
           options.onFailed?.(index);
           return;
         }
-        if (cancelled || id !== this.chainId) return;
         options.onStep?.(step, target, index);
         if (cancelled || id !== this.chainId) return;
 
@@ -1558,6 +1760,19 @@ export class InPageActionDispatcher {
           }, (step.settleMs ?? defaultSettleMs) + 250);
           this.chainTimers.add(disarmTimer);
         }
+      };
+
+      const execTimer = setTimeout(() => {
+        this.chainTimers.delete(execTimer);
+        if (cancelled || id !== this.chainId) return;
+        let target: Element | null = null;
+        let result: boolean | Promise<boolean> = false;
+        try {
+          target = this.resolveActionTarget(step.action, options.scope);
+          result = this.dispatchStep(step.action, options.scope);
+        } catch {}
+        if (typeof result === 'boolean') finish(result, target);
+        else result.then((done) => finish(done, target), () => finish(false, target));
       }, stepDelay);
 
       this.chainTimers.add(execTimer);
@@ -1639,6 +1854,11 @@ export class InPageActionDispatcher {
     return this.transactions.rollbackLast();
   }
 
+  /** Vrátí poslední akci a počká, až to stránka ukáže. */
+  undoLastActionAsync(): Promise<{ undone: boolean; entry?: ActionTransactionRecord }> {
+    return this.transactions.rollbackLastAsync();
+  }
+
   undoAllActions(): { count: number; failed: number } {
     return this.transactions.rollbackAll();
   }
@@ -1652,6 +1872,7 @@ export class InPageActionDispatcher {
   }
 
   cleanup(scope?: Record<string, any>): void {
+    this.epoch += 1;
     this.transactions.clear();
     this.cancelActionChain(scope);
     for (const [elem, timer] of this.activeTimers) {

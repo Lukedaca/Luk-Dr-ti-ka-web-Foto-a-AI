@@ -1751,6 +1751,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     actionDispatcher.unfoldAncestors(el);
     el.classList.add('ai-highlight');
     setTimeout(function() { el.classList.remove('ai-highlight'); }, 3000);
+    // Prvek mimo obrazovku by se zvýraznil, aniž by to návštěvník viděl.
+    var rect = el.getBoundingClientRect();
+    if (rect.bottom <= 80 || rect.top >= window.innerHeight - 80) chatbotScrollElement(el, 'center');
     return true;
   }
 
@@ -1769,7 +1772,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
 
     chatbotScrollElement(el, settings.block || (config && config.block) || 'start');
 
-    var highlight = settings.highlightSelector || (config && config.highlight);
+    var highlight = settings.highlightSelector || (config && config.highlight) || (el.id && '#' + el.id);
     if (settings.highlight !== false && highlight) {
       setTimeout(function() { chatbotHighlightSelector(highlight); }, 480);
     }
@@ -1870,11 +1873,31 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       !!target.closest('.chatbot-memory-card, #voice-call-btn, [data-speech-output], #hero-tour-btn');
   }
 
+  // Cíl se bere z toho, co je právě na stránce. Sekce napsaná v konfiguraci platí,
+  // jen když návštěvník nejmenoval jinou, která tu opravdu je.
+  function chatbotLiveActions(text, actions) {
+    var sections = collectDomInteractiveTargets(document).filter(function(t) { return t.kind === 'section'; });
+    var live = findInteractiveTargetIntent(text, sections);
+    if (!live) return actions;
+    return actions.map(function(action) {
+      return action.tool === 'scroll_to' ? Object.assign({}, action, { args: { section: live.id } }) : action;
+    });
+  }
+
+  function chatbotFindLiveControl(text) {
+    if (!/(?:^|\s)(?:rozbal|prepn|klikn|expand|switch|click)/.test(chatbotNormalizeTargetKey(text).replace(/-/g, ' '))) return null;
+    return findInteractiveTargetIntent(text, collectDomInteractiveTargets(document).filter(function(t) {
+      return t.kind === 'accordion' || t.kind === 'tab';
+    }));
+  }
+
   function chatbotClickTarget(args, expected) {
     if (chatbotTargetsContactForm(args)) return false;
-    var ok = actionDispatcher.clickElement(args.selector || args.target || args.id || '', { expected: expected });
-    if (ok) chatbotSyncUndoBanner();
-    return ok;
+    return actionDispatcher.clickElementAsync(args.selector || args.target || args.id || '', { expected: expected })
+      .then(function(ok) {
+        if (ok) chatbotSyncUndoBanner();
+        return ok;
+      });
   }
 
   var CHATBOT_TOOL_HANDLERS = {
@@ -1922,23 +1945,25 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       var parts = String(raw).split('|').map(function(s) { return s.trim(); }).filter(Boolean);
       if (parts.length >= 2) {
         var handle = actionDispatcher.compareElements(parts);
-        if (handle && handle.items && handle.items.length > 1) {
-          var steps = handle.items.slice(1).map(function(_item, idx) {
-            return {
-              sentenceIndex: idx + 1,
-              action: { id: 'compare-focus-' + (idx + 1), tool: 'compare_focus', args: { index: String(idx + 1) } }
-            };
-          });
-          actionCoordinator.scheduleSequence(
-            steps,
-            function(stepAction) {
-              var focusIdx = Number(stepAction.args && stepAction.args.index || 0);
-              actionDispatcher.activateComparativeFocus(focusIdx);
-            },
-            function() { return Boolean(chatbotAudioPlaying || chatbotAudioQueue.length > 0 || chatbotStreamSources.length > 0); },
-            4500
-          );
+        if (handle.items.length < 2) {
+          handle.clear();
+          return false;
         }
+        var steps = handle.items.slice(1).map(function(_item, idx) {
+          return {
+            sentenceIndex: idx + 1,
+            action: { id: 'compare-focus-' + (idx + 1), tool: 'compare_focus', args: { index: String(idx + 1) } }
+          };
+        });
+        actionCoordinator.scheduleSequence(
+          steps,
+          function(stepAction) {
+            var focusIdx = Number(stepAction.args && stepAction.args.index || 0);
+            actionDispatcher.activateComparativeFocus(focusIdx);
+          },
+          function() { return Boolean(chatbotAudioPlaying || chatbotAudioQueue.length > 0 || chatbotStreamSources.length > 0); },
+          4500
+        );
       }
     },
     toggle_theme: function(args) {
@@ -2026,8 +2051,13 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
 
   function chatbotExecuteToolCall(action) {
     if (!action || !Object.prototype.hasOwnProperty.call(CHATBOT_TOOL_HANDLERS, action.tool)) return false;
-    try { return CHATBOT_TOOL_HANDLERS[action.tool](action.args || {}) !== false; }
-    catch (err) { return false; }
+    try {
+      var result = CHATBOT_TOOL_HANDLERS[action.tool](action.args || {});
+      if (result && typeof result.then === 'function') {
+        return result.then(function(ok) { return ok !== false; }, function() { return false; });
+      }
+      return result !== false;
+    } catch (err) { return false; }
   }
 
   // ===== Engine: ghost kurzor (Pilíř 1) =====
@@ -2141,14 +2171,28 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   // ===== Engine: runAction pipeline =====
   // Jednotný vstup pro každou akci (chat i tour). Fáze: resolve -> execute -> point.
   // Další pilíře (barge-in / převzetí řízení) se doplní do fází zde, ne do handlerů.
+  // U kliknutí vrací Promise: výsledek je znám, až když ho stránka ukáže.
   function chatbotRunAction(tool, args) {
     if (typeof tool !== 'string') return false;
     args = args || {};
     // FÁZE resolve — kam akce míří (pro ghost kurzor)
     var target = null;
     try { target = chatbotResolveTarget(tool, args); } catch (e) {}
-    if (!chatbotExecuteToolCall({ tool: tool, args: args })) return false;
-    // FÁZE point — ghost kurzor najede na cíl po dorovnání scrollu (čerstvý rect)
+    var run = chatbotActionRun;
+    var result = chatbotExecuteToolCall({ tool: tool, args: args });
+    if (result && typeof result.then === 'function') {
+      return result.then(function(ok) {
+        if (ok && run === chatbotActionRun) chatbotPointAfterAction(target);
+        return ok;
+      });
+    }
+    if (!result) return false;
+    chatbotPointAfterAction(target);
+    return true;
+  }
+
+  // FÁZE point — ghost kurzor najede na cíl po dorovnání scrollu (čerstvý rect)
+  function chatbotPointAfterAction(target) {
     if (target) {
       chatbotScheduleAction(function () {
         try { chatbotGhostPointAt(target); } catch (e) {}
@@ -2158,7 +2202,6 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         }
       }, CHATBOT_GHOST_SETTLE_MS);
     }
-    return true;
   }
 
   // ===== Světelná choreografie tour (Agent Stage) =====
@@ -2228,8 +2271,10 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   }
 
   var chatbotActionTimers = new Set();
+  var chatbotActionRun = 0;
 
   function chatbotCancelActions() {
+    chatbotActionRun += 1;
     chatbotActionTimers.forEach(function(timer) { clearTimeout(timer); });
     chatbotActionTimers.clear();
     pendingNavManager.cancel();
@@ -2250,10 +2295,13 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   function chatbotExecuteActions(actions, delay) {
     if (!Array.isArray(actions) || !actions.length) return;
     var index = 0;
+    var run = chatbotActionRun;
     function next() {
       var action = actions[index++];
-      if (!action || !chatbotRunAction(action.tool, action.args)) return;
-      if (index < actions.length) chatbotScheduleAction(next, 220);
+      if (!action) return;
+      Promise.resolve(chatbotRunAction(action.tool, action.args)).then(function(ok) {
+        if (ok && run === chatbotActionRun && index < actions.length) chatbotScheduleAction(next, 220);
+      });
     }
     chatbotScheduleAction(next, delay || 0);
   }
@@ -2751,8 +2799,11 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       existing.type = 'button';
       existing.style.cssText = 'position:fixed;bottom:18px;left:18px;z-index:9999;padding:8px 14px;border-radius:999px;border:1px solid rgba(56,189,248,0.45);background:rgba(15,23,42,0.92);color:#e2e8f0;font-size:12px;font-family:monospace;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(0,0,0,0.35);';
       existing.addEventListener('click', function() {
-        actionDispatcher.undoLastAction();
-        chatbotSyncUndoBanner();
+        actionDispatcher.undoLastActionAsync().then(function(result) {
+          if (result.undone) return chatbotSyncUndoBanner();
+          existing.textContent = chatbotLanguage() === 'en' ? 'Couldn\u2019t undo, the page has changed' : 'Vr\u00e1tit se to nepoda\u0159ilo, str\u00e1nka se zm\u011bnila';
+          setTimeout(chatbotSyncUndoBanner, 2500);
+        });
       });
       document.body.appendChild(existing);
     }
@@ -2966,6 +3017,22 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     var matchedLink = explicitNav ? findSiteLinkIntent(text, allSiteLinks) : null;
     var availablePaths = allSiteLinks.map(function(l) { return l.path; });
 
+    var control = chatbotFindLiveControl(text);
+    if (control) {
+      var controlEl = chatbotQuerySafe(control.selector);
+      var alreadyOpen = control.kind === 'accordion' && !!controlEl && (controlEl.open === true || controlEl.getAttribute('aria-expanded') === 'true');
+      Promise.resolve(alreadyOpen || chatbotClickTarget({ selector: control.selector }, control.tool)).then(function(ok) {
+        if (turnId !== chatbotTurn) return;
+        var english = chatbotLanguage() === 'en';
+        var name = '\u201e' + control.label + '\u201c';
+        var done = control.kind === 'tab' ? (english ? 'Switched to ' : 'P\u0159epnul jsem na ')
+          : alreadyOpen ? (english ? 'Already open: ' : 'U\u017e je otev\u0159en\u00e9: ') : (english ? 'Expanded ' : 'Rozbalil jsem ');
+        chatbotDeliverLocalResult(ok ? done + name + '.' : (english ? 'I couldn\u2019t open ' + name + ' here.' : name + ' se mi tady nepoda\u0159ilo otev\u0159\u00edt.'),
+          ok ? [{ tool: 'highlight_element', args: { selector: control.selector } }] : [], modeAtSend, wantsVoice, speechRequestId);
+      });
+      return;
+    }
+
     var engine = chatbotGetLukasEngine();
     engine.respond({
       text: text,
@@ -2976,7 +3043,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       if (turnId !== chatbotTurn) return;
       if (localResult && localResult.reason === 'known') {
         var replyText = localResult.text;
-        var replyActions = localResult.actions || [];
+        var replyActions = chatbotLiveActions(text, localResult.actions || []);
         var replySuggestions = localResult.suggestions && localResult.suggestions.length ? localResult.suggestions : undefined;
 
         if (explicitNav && matchedLink && replyActions.length === 0) {

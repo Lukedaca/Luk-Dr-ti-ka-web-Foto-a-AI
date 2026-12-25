@@ -1,6 +1,14 @@
-# FrameMind Solution 4.0.0
+# FrameMind Solution 4.1.0
 
 FrameMind Solution is a provider-independent orchestration, knowledge and privacy layer. It is not a foundation model or LLM.
+
+Version 4.1.0 makes GhostPilot reliable on real pages (verified on a real DOM with React 18, `tests-dom/`):
+- **Waits for the page (`clickElementAsync`, `dispatchActionAsync`, `runActionChain`)**: React, Vue and animated controls update their state after the click event. The asynchronous methods wait up to 800 ms for the observable state before reporting failure. The synchronous `clickElement` still checks immediately and is only suitable for pages that update synchronously.
+- **Undo that really undoes (`undoLastActionAsync`)**: tabs return to the previously selected tab and ARIA accordions close again, unless the visitor changed them in the meantime. `canUndo()` is true only when the last action can be reverted.
+- **Finds controls without an `id`**: `<details>`, `aria-expanded` buttons and tabs get a selector computed from the live page structure. The agent's own UI is skipped.
+- **More field types**: `select` (by value or unambiguous label), `date` (ISO or Czech format), `time` and `number`. A value the field does not accept leaves it unchanged. Passwords, payment data, files and checkboxes stay blocked.
+- **Evidence highlighting**: "4 990 Kč" no longer matches inside "14 990 Kč", an amount shown at several places is not used as evidence on its own, and list items or cards are not merged into one sentence.
+- **Comparison** succeeds only when two different elements were found.
 
 Version 4.0.0 hardens autonomous GhostPilot actions, speech privacy boundaries, and Czech turn-taking:
 - **Hardened GhostPilot Action Verification (`ClickSafety`, `InPageActionDispatcher`, `ActionTransactionLog`)**: Blocks submit, payment, consent and credential controls before click execution; halts dependent action chains when an earlier step fails; verifies post-action DOM outcomes; and releases undo state immediately when chat is cleared.

@@ -21,6 +21,8 @@ export interface ClickOptions {
     durationMs?: number;
     autoUnfold?: boolean;
     calloutLabel?: string;
+    /** Jen clickElementAsync: jak dlouho čekat na změnu stavu stránky. */
+    verifyTimeoutMs?: number;
 }
 export interface FillFieldOptions {
     scroll?: boolean;
@@ -61,6 +63,8 @@ export interface DeicticSearchOptions {
     root?: Element | string;
     includeHidden?: boolean;
     minScore?: number;
+    /** Hledá se doklad k odpovědi: samotná částka nebo čas na více místech stránky nestačí. */
+    evidence?: boolean;
 }
 export interface DeicticHighlightOptions extends DeicticSearchOptions {
     highlightName?: string;
@@ -209,14 +213,29 @@ export declare class InPageActionDispatcher {
     private compareTimer;
     private interruptWatcher;
     private chainId;
+    private epoch;
     private getDocument;
     private getWindow;
     private getSessionStorage;
     findTargetElement(target: string | Element, scope?: Record<string, any>): Element | null;
     unfoldAncestors(target: Element | null, scope?: Record<string, any>): UnfoldResult;
+    /** Obsah rozbalený kliknutím se může objevit až po překreslení; teprve potom jde k němu posunout. */
+    private scrollOnceVisible;
     highlightElement(target: string | Element, options?: HighlightOptions, scope?: Record<string, any>): boolean;
     scrollTo(target: string | number | Element, options?: ScrollOptions, scope?: Record<string, any>): boolean;
+    /**
+     * Klikne a výsledek ověří hned. Stačí jen tam, kde stránka mění stav synchronně;
+     * na webech v Reactu nebo s animací vrátí false i po úspěchu. Agenti proto používají
+     * clickElementAsync.
+     */
     clickElement(target: string | Element, options?: ClickOptions, scope?: Record<string, any>): boolean;
+    /** Klikne a počká, až stránka změnu opravdu ukáže. true = ověřeno na stránce. */
+    clickElementAsync(target: string | Element, options?: ClickOptions, scope?: Record<string, any>): Promise<boolean>;
+    private clickAndVerify;
+    /** Ostatní záložky nebo filtry ze stejné skupiny. */
+    private tabGroup;
+    /** false = nekliknuto, true = už je v požadovaném stavu. */
+    private beginClick;
     fillField(target: string | Element, value: string, options?: FillFieldOptions, scope?: Record<string, any>): boolean;
     private collectTextNodes;
     buildDeicticTextMap(root: Element, options?: {
@@ -239,6 +258,10 @@ export declare class InPageActionDispatcher {
     dispatchCustomEvent(eventName: string, detail?: unknown, target?: EventTarget, scope?: Record<string, any>): boolean;
     resolveActionTarget(action: ResolvedAction, scope?: Record<string, any>): Element | null;
     dispatchAction(action: ResolvedAction, scope?: Record<string, any>): boolean;
+    /** Jako dispatchAction, ale u kliknutí počká, až stránka změnu ukáže. */
+    dispatchActionAsync(action: ResolvedAction, scope?: Record<string, any>): Promise<boolean>;
+    /** Čeká se jen u kliknutí, na které stránka ještě nezareagovala. */
+    private dispatchStep;
     runActionChain(stepsInput: Array<ResolvedAction | ActionChainStep>, options?: ActionChainOptions): {
         cancel: () => void;
     };
@@ -251,6 +274,11 @@ export declare class InPageActionDispatcher {
         undone: boolean;
         entry?: ActionTransactionRecord;
     };
+    /** Vrátí poslední akci a počká, až to stránka ukáže. */
+    undoLastActionAsync(): Promise<{
+        undone: boolean;
+        entry?: ActionTransactionRecord;
+    }>;
     undoAllActions(): {
         count: number;
         failed: number;

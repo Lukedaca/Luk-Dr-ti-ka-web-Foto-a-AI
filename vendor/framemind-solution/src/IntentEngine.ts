@@ -66,7 +66,8 @@ function extractAge(normalized: string): number | undefined {
 function extractBudgetKc(normalized: string): number | undefined {
   const thousands = normalized.match(/\b(?:do|max|maximalne|rozpocet|kolem|cca|za)\s+(\d{1,3})\s*(?:tisic|tis)\b/);
   if (thousands?.[1]) return Number(thousands[1]) * 1000;
-  const explicitKc = normalized.match(/\b(\d{1,3}(?:\s\d{3})+|\d{3,6})\s*(?:kc|korun|czk)\b/);
+  // An amount alone is not a budget: „je to 990 Kč měsíčně?“ asks about a price.
+  const explicitKc = normalized.match(/\b(?:do|max|maximalne|rozpoc\w*|kolem|okolo|cca|zhruba|za|mam|mame|vejd\w*|utratit|investovat|k dispozici)\s+(?:\p{L}+\s+){0,2}?(\d{1,3}(?:\s\d{3})+|\d{3,6})\s*(?:kc|korun|czk)\b/u);
   if (explicitKc?.[1]) return Number(explicitKc[1].replace(/\s+/g, ''));
   const prefixed = normalized.match(/\b(?:do|max|maximalne|rozpocet)\s+(\d{1,3}(?:\s\d{3})+|\d{4,6})\b/);
   if (prefixed?.[1]) return Number(prefixed[1].replace(/\s+/g, ''));

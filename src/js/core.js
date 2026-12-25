@@ -709,7 +709,7 @@ function loadChatbotStack() {
 
     chatbotLoadPromise = new Promise((resolve) => {
         const finish = () => {
-            loadModule('/dist/js/chatbot.min.js?v=28', () => {
+            loadModule('/dist/js/chatbot.min.js?v=29', () => {
                 console.log('Chatbot module loaded');
                 loadModule('/dist/js/voice.min.js?v=15', () => {
                     console.log('Voice module loaded');

@@ -1,5 +1,5 @@
-import { canWriteField, isUnsafeAutonomousClick } from './ClickSafety.js';
-import { ActionTransactionLog, querySelectorDeep, setFormFieldValueSafe, verifyDomActionOutcome, } from './ActionTransactionLog.js';
+import { canWriteField, isUnsafeAutonomousClick, normalizeFieldValue } from './ClickSafety.js';
+import { ActionTransactionLog, querySelectorDeep, readSelectedState, setFormFieldValueSafe, verifyDomActionOutcome, waitForDomState, } from './ActionTransactionLog.js';
 const CIRCLED_NUMERALS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
 const DEICTIC_SKIP_SELECTOR = '[data-chat-panel], [data-fm-ui], [data-fm-agent-ui], [data-fm-callout], [data-private], [data-sensitive], script, style, template, noscript';
 const DEICTIC_STOP_WORDS = new Set(('a aby ale ani aspon az bez bude budou by bychom byla byli bylo byly co coz ' +
@@ -82,7 +82,7 @@ function visualPointer(input) {
 }
 const DEFAULT_INTERRUPT_EVENTS = ['wheel', 'pointerdown', 'touchstart', 'keydown'];
 const DEFAULT_IGNORE_SELECTOR = '[data-chat-panel], #chatbot-tour-hud, .chatbot-tour-overlay, #chatbot-ghost-cursor, [data-fm-agent-ui]';
-const SAFE_SELECTOR_REGEX = /^[a-zA-Z0-9_\-\.\#\s\[\]=\'\"*:,>+~]+$/;
+const SAFE_SELECTOR_REGEX = /^(?:[a-zA-Z0-9_\-\.\#\s\[\]=\'\"*:,>+~]|:nth-of-type\(\d{1,4}\))+$/;
 export class InterruptWatcher {
     constructor() {
         this.active = false;
@@ -139,6 +139,30 @@ export class InterruptWatcher {
         return this.active;
     }
 }
+const CURRENCY_WORDS = new Set(['kc', 'czk', 'eur']);
+const DEICTIC_ITEM_SELECTOR = 'li, tr, article, details, section, .card, .price-card';
+const DEICTIC_BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, dt, dd, td, th, summary, blockquote, figcaption';
+/** Pozice fráze v textu. „4 990 Kč“ se nesmí najít uvnitř „14 990 Kč“. */
+function findPhrase(text, phrase, from = 0) {
+    if (!phrase)
+        return -1;
+    for (let at = text.indexOf(phrase, from); at >= 0; at = text.indexOf(phrase, at + 1)) {
+        const cutsNumber = (/^\d/.test(phrase) && /\d$/.test(text.slice(0, at)))
+            || (/^\d{3}(?!\d)/.test(phrase) && /(?:^|\D)\d{1,3} $/.test(text.slice(0, at)))
+            || (/\d$/.test(phrase) && /^(?:\d| \d{3}(?!\d))/.test(text.slice(at + phrase.length)));
+        if (!cutsNumber)
+            return at;
+    }
+    return -1;
+}
+/** Významová slova věty. Částka „14 990“ je jedno číslo, ne slova „14“ a „990“. */
+function deicticWords(text) {
+    return text
+        .replace(/(?<!\d)\d{1,3}(?: \d{3})+(?!\d)/g, (amount) => amount.replace(/ /g, ''))
+        .replace(/[^a-z0-9]+/g, ' ')
+        .split(' ')
+        .filter((w) => w.length >= 2 && !DEICTIC_STOP_WORDS.has(w));
+}
 export class InPageActionDispatcher {
     constructor() {
         this.transactions = new ActionTransactionLog();
@@ -152,6 +176,7 @@ export class InPageActionDispatcher {
         this.compareTimer = null;
         this.interruptWatcher = new InterruptWatcher();
         this.chainId = 0;
+        this.epoch = 0;
     }
     getDocument(scope = globalThis) {
         var _a;
@@ -272,17 +297,45 @@ export class InPageActionDispatcher {
             steps: pendingSteps,
         };
     }
+    /** Obsah rozbalený kliknutím se může objevit až po překreslení; teprve potom jde k němu posunout. */
+    scrollOnceVisible(elem, unfold, options, scope) {
+        if (!unfold.steps.some((step) => step.kind !== 'details'))
+            return;
+        const win = this.getWindow(scope);
+        const visible = () => {
+            var _a, _b, _c, _d;
+            for (let node = elem; node; node = (_a = node.parentElement) !== null && _a !== void 0 ? _a : null) {
+                if (((_b = node.hasAttribute) === null || _b === void 0 ? void 0 : _b.call(node, 'hidden')) || ((_d = (_c = win === null || win === void 0 ? void 0 : win.getComputedStyle) === null || _c === void 0 ? void 0 : _c.call(win, node)) === null || _d === void 0 ? void 0 : _d.display) === 'none')
+                    return false;
+            }
+            return elem.isConnected !== false;
+        };
+        if (visible())
+            return;
+        const epoch = this.epoch;
+        void waitForDomState(visible).then((shown) => {
+            var _a;
+            if (shown && epoch === this.epoch)
+                (_a = elem.scrollIntoView) === null || _a === void 0 ? void 0 : _a.call(elem, options);
+        });
+    }
     highlightElement(target, options = {}, scope) {
         var _a, _b, _c, _d, _e;
         const elem = this.findTargetElement(target, scope);
         if (!elem)
             return false;
-        if (options.autoUnfold !== false) {
-            this.unfoldAncestors(elem, scope);
-        }
         const pulseClass = (_a = options.pulseClass) !== null && _a !== void 0 ? _a : 'fm-highlight-pulse';
         const durationMs = (_b = options.durationMs) !== null && _b !== void 0 ? _b : 2500;
         const shouldScroll = (_c = options.scroll) !== null && _c !== void 0 ? _c : true;
+        const scrollOptions = {
+            behavior: (_d = options.scrollBehavior) !== null && _d !== void 0 ? _d : 'smooth',
+            block: (_e = options.scrollBlock) !== null && _e !== void 0 ? _e : 'center',
+        };
+        if (options.autoUnfold !== false) {
+            const unfold = this.unfoldAncestors(elem, scope);
+            if (shouldScroll)
+                this.scrollOnceVisible(elem, unfold, scrollOptions, scope);
+        }
         // Clear existing timer if element was already highlighted
         const existingTimer = this.activeTimers.get(elem);
         if (existingTimer) {
@@ -291,10 +344,7 @@ export class InPageActionDispatcher {
         }
         elem.classList.add(pulseClass);
         if (shouldScroll && typeof elem.scrollIntoView === 'function') {
-            elem.scrollIntoView({
-                behavior: (_d = options.scrollBehavior) !== null && _d !== void 0 ? _d : 'smooth',
-                block: (_e = options.scrollBlock) !== null && _e !== void 0 ? _e : 'center',
-            });
+            elem.scrollIntoView(scrollOptions);
         }
         if (options.calloutLabel) {
             this.showFovealCallout(elem, options.calloutLabel, { durationMs }, scope);
@@ -341,8 +391,52 @@ export class InPageActionDispatcher {
         }
         return false;
     }
+    /**
+     * Klikne a výsledek ověří hned. Stačí jen tam, kde stránka mění stav synchronně;
+     * na webech v Reactu nebo s animací vrátí false i po úspěchu. Agenti proto používají
+     * clickElementAsync.
+     */
     clickElement(target, options = {}, scope) {
-        var _a, _b, _c;
+        const attempt = this.beginClick(target, options, scope);
+        if (typeof attempt === 'boolean')
+            return attempt;
+        const verification = attempt.verify();
+        if (!verification.verified)
+            return false;
+        attempt.commit(verification);
+        return true;
+    }
+    /** Klikne a počká, až stránka změnu opravdu ukáže. true = ověřeno na stránce. */
+    async clickElementAsync(target, options = {}, scope) {
+        return this.clickAndVerify(target, options, scope);
+    }
+    clickAndVerify(target, options, scope) {
+        const attempt = this.beginClick(target, options, scope);
+        if (typeof attempt === 'boolean')
+            return attempt;
+        const immediate = attempt.verify();
+        if (immediate.verified) {
+            attempt.commit(immediate);
+            return true;
+        }
+        const epoch = this.epoch;
+        return waitForDomState(() => attempt.verify().verified, options.verifyTimeoutMs).then((verified) => {
+            // Agent se mezitím uklidil (nová konverzace, odchod ze stránky): nic nezapisovat.
+            if (verified && epoch === this.epoch)
+                attempt.commit(attempt.verify());
+            return verified;
+        });
+    }
+    /** Ostatní záložky nebo filtry ze stejné skupiny. */
+    tabGroup(elem) {
+        var _a, _b;
+        const list = (_a = elem.closest) === null || _a === void 0 ? void 0 : _a.call(elem, '[role="tablist"]');
+        const items = list ? list.querySelectorAll('[role="tab"]') : (_b = elem.parentElement) === null || _b === void 0 ? void 0 : _b.children;
+        return Array.from(items !== null && items !== void 0 ? items : []).filter(item => item !== elem);
+    }
+    /** false = nekliknuto, true = už je v požadovaném stavu. */
+    beginClick(target, options, scope) {
+        var _a, _b, _c, _d, _e;
         const elem = this.findTargetElement(target, scope);
         if (!elem)
             return false;
@@ -356,12 +450,15 @@ export class InPageActionDispatcher {
         const prevOpen = detailsParent ? Boolean(detailsParent.open) : undefined;
         const prevExpanded = typeof elem.getAttribute === 'function' ? elem.getAttribute('aria-expanded') : null;
         const tool = (_b = options.expected) !== null && _b !== void 0 ? _b : 'click_element';
-        const selected = (_c = elem.getAttribute) === null || _c === void 0 ? void 0 : _c.call(elem, 'aria-selected');
-        if (tool === 'switch_tab' && selected == null)
+        const isTab = tool === 'switch_tab' || ((_c = elem.getAttribute) === null || _c === void 0 ? void 0 : _c.call(elem, 'role')) === 'tab';
+        const selected = isTab ? readSelectedState(elem) : null;
+        const previousTab = isTab ? this.tabGroup(elem).find(item => readSelectedState(item) === true) : undefined;
+        // Bez viditelného stavu by se výsledek nedal ověřit, tak se ani neklikne.
+        if (tool === 'switch_tab' && selected === null && !previousTab)
             return false;
         if (tool === 'open_accordion' && !detailsParent && prevExpanded === null)
             return false;
-        if ((tool === 'switch_tab' && selected === 'true')
+        if ((tool === 'switch_tab' && selected === true)
             || (tool === 'open_accordion' && (prevOpen || prevExpanded === 'true')))
             return true;
         if (options.autoUnfold !== false) {
@@ -382,36 +479,62 @@ export class InPageActionDispatcher {
             return false;
         }
         const outcome = detailsParent ? 'open_accordion' : tool;
-        const verification = verifyDomActionOutcome(outcome, elem);
-        if (!verification.verified)
-            return false;
-        this.transactions.record({
-            tool: outcome,
-            verified: verification.verified,
-            reason: verification.reason,
-            undo: () => {
-                if (detailsParent && typeof prevOpen === 'boolean') {
-                    detailsParent.open = prevOpen;
-                    return true;
+        const id = (_d = elem.getAttribute) === null || _d === void 0 ? void 0 : _d.call(elem, 'id');
+        // Překreslení může prvek nahradit novým se stejným id nebo selektorem.
+        const live = (item, selector) => { var _a; return item.isConnected === false && selector ? (_a = this.findTargetElement(selector, scope)) !== null && _a !== void 0 ? _a : item : item; };
+        const current = () => live(elem, typeof target === 'string' ? target : id);
+        const isExpanded = () => { var _a, _b; return ((_b = (_a = current()).getAttribute) === null || _b === void 0 ? void 0 : _b.call(_a, 'aria-expanded')) === 'true'; };
+        const previousTabId = (_e = previousTab === null || previousTab === void 0 ? void 0 : previousTab.getAttribute) === null || _e === void 0 ? void 0 : _e.call(previousTab, 'id');
+        const undoFor = () => {
+            const press = (item) => {
+                if (isUnsafeAutonomousClick(item))
+                    return false;
+                item.click();
+                return true;
+            };
+            if (detailsParent) {
+                return { undo: () => { detailsParent.open = Boolean(prevOpen); return true; } };
+            }
+            if (prevExpanded === 'false' && isExpanded()) {
+                return { undo: () => isExpanded() && press(current()), isUndone: () => !isExpanded() };
+            }
+            if (previousTab) {
+                const previous = () => live(previousTab, previousTabId);
+                return {
+                    undo: () => readSelectedState(current()) === true && press(previous()),
+                    isUndone: () => readSelectedState(previous()) === true,
+                };
+            }
+            return {};
+        };
+        return {
+            verify: () => verifyDomActionOutcome(outcome, current()),
+            commit: (verification) => {
+                this.transactions.record({
+                    tool: outcome,
+                    verified: verification.verified,
+                    reason: verification.reason,
+                    ...undoFor(),
+                });
+                if (options.highlight !== false) {
+                    const hlOpts = { scroll: false, autoUnfold: false };
+                    if (options.pulseClass !== undefined)
+                        hlOpts.pulseClass = options.pulseClass;
+                    if (options.durationMs !== undefined)
+                        hlOpts.durationMs = options.durationMs;
+                    if (options.calloutLabel !== undefined)
+                        hlOpts.calloutLabel = options.calloutLabel;
+                    this.highlightElement(current(), hlOpts, scope);
                 }
-                return false;
             },
-        });
-        if (options.highlight !== false) {
-            const hlOpts = { scroll: false, autoUnfold: false };
-            if (options.pulseClass !== undefined)
-                hlOpts.pulseClass = options.pulseClass;
-            if (options.durationMs !== undefined)
-                hlOpts.durationMs = options.durationMs;
-            if (options.calloutLabel !== undefined)
-                hlOpts.calloutLabel = options.calloutLabel;
-            this.highlightElement(elem, hlOpts, scope);
-        }
-        return true;
+        };
     }
     fillField(target, value, options = {}, scope) {
         const elem = this.findTargetElement(target, scope);
         if (!elem || typeof value !== 'string' || !canWriteField(elem))
+            return false;
+        const written = normalizeFieldValue(elem, value);
+        if (written === null)
             return false;
         if (options.autoUnfold !== false) {
             this.unfoldAncestors(elem, scope);
@@ -420,18 +543,18 @@ export class InPageActionDispatcher {
             elem.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
         const previousValue = typeof elem.value === 'string' ? elem.value : '';
-        const writeResult = setFormFieldValueSafe(elem, value, scope);
+        const writeResult = setFormFieldValueSafe(elem, written, scope);
         if (!writeResult.verified) {
             return false;
         }
-        const verification = verifyDomActionOutcome('fill_field', elem, { value });
+        const verification = verifyDomActionOutcome('fill_field', elem, { value: written });
         if (!verification.verified)
             return false;
         this.transactions.record({
             tool: 'fill_field',
             verified: verification.verified,
             reason: verification.reason,
-            undo: () => elem.value === value && setFormFieldValueSafe(elem, previousValue, scope).verified,
+            undo: () => elem.value === written && setFormFieldValueSafe(elem, previousValue, scope).verified,
         });
         if (options.highlight !== false) {
             const hlOpts = { scroll: false, autoUnfold: false };
@@ -600,7 +723,7 @@ export class InPageActionDispatcher {
         };
     }
     findDeicticTextMatch(queryOrQuote, options = {}, scope) {
-        var _a, _b, _c, _d, _e, _f, _g;
+        var _a, _b, _c, _d, _e, _f, _g, _h, _j;
         const doc = this.getDocument(scope);
         if (!doc)
             return null;
@@ -625,35 +748,28 @@ export class InPageActionDispatcher {
         if (!map.text)
             return null;
         // 1. Direct substring or quoted phrase match (highest precision)
-        const exactIdx = map.text.indexOf(foldedTarget);
+        const exactIdx = findPhrase(map.text, foldedTarget);
         if (exactIdx >= 0 && foldedTarget.length >= 3) {
             const exactMatch = this.createDeicticMatch(doc, root, map, exactIdx, exactIdx + foldedTarget.length, 1200 + foldedTarget.length);
             if (exactMatch)
                 return exactMatch;
         }
         // 2. Sentence-level granular scoring by content words & numeric tokens
-        const queryWords = foldedTarget
-            .replace(/[^a-z0-9]+/g, ' ')
-            .split(' ')
-            .filter((w) => w.length >= 2 && !DEICTIC_STOP_WORDS.has(w));
+        const queryWords = deicticWords(foldedTarget);
         if (queryWords.length === 0)
             return null;
         const minScore = (_g = options.minScore) !== null && _g !== void 0 ? _g : 80;
-        let bestMatch = null;
-        const sentenceRegex = /[^.!?;\n]+(?:[.!?](?=\s|$)|$)/g;
-        let m;
-        while ((m = sentenceRegex.exec(map.text)) !== null) {
-            const sentenceText = m[0];
-            const sStart = m.index;
-            const sEnd = sStart + sentenceText.length;
-            const candidateWords = sentenceText
-                .replace(/[^a-z0-9]+/g, ' ')
-                .split(' ')
-                .filter((w) => w.length >= 2 && !DEICTIC_STOP_WORDS.has(w));
+        const scoreSegment = (from, to) => {
+            var _a, _b;
+            // Mezera na začátku patří ještě předchozímu prvku, zvýraznil by se vedlejší odstavec.
+            const start = from + ((_b = (_a = map.text.slice(from, to).match(/^\s*/)) === null || _a === void 0 ? void 0 : _a[0].length) !== null && _b !== void 0 ? _b : 0);
+            const sentenceText = map.text.slice(start, to).trimEnd();
+            const candidateWords = deicticWords(sentenceText);
             if (candidateWords.length === 0)
-                continue;
+                return null;
             let hits = 0;
             let numericBonus = 0;
+            let contextHits = 0;
             for (const qw of queryWords) {
                 const isNum = /^\d+$/.test(qw);
                 const matched = candidateWords.some((cw) => {
@@ -671,19 +787,69 @@ export class InPageActionDispatcher {
                     hits++;
                     if (isNum)
                         numericBonus += 65;
+                    else if (!CURRENCY_WORDS.has(qw))
+                        contextHits++;
                 }
             }
             const requiredHits = queryWords.length <= 2 ? queryWords.length : Math.ceil(queryWords.length * 0.65);
             if (hits < requiredHits)
-                continue;
+                return null;
+            // Dlouhý blok bez teček obsahuje běžná slova věty vždycky; důkaz to není.
+            if (options.evidence && hits * 4 < candidateWords.length)
+                return null;
             const score = hits * 110 + numericBonus - Math.max(0, candidateWords.length - hits) * 2;
-            if (score >= minScore && (!bestMatch || score > bestMatch.score)) {
-                const candidate = this.createDeicticMatch(doc, root, map, sStart, sEnd, score);
-                if (candidate)
-                    bestMatch = candidate;
+            return score >= minScore
+                ? { start, end: start + sentenceText.length, score, valueOnly: contextHits === 0 }
+                : null;
+        };
+        const pickBest = (segments) => {
+            const found = segments.filter((segment) => segment !== null);
+            const best = found.reduce((top, segment) => (!top || segment.score > top.score ? segment : top), null);
+            if (!best)
+                return null;
+            // Samotná částka nebo čas na více místech stránky není důkaz, že jde o tutéž věc.
+            if (options.evidence && best.valueOnly && found.length > 1)
+                return null;
+            return this.createDeicticMatch(doc, root, map, best.start, best.end, best.score);
+        };
+        // Věta nesmí spojit dvě položky seznamu nebo dvě karty ceníku, proto se nejdřív hledá
+        // uvnitř položek. Teprve když nic nesedí, zkusí se věta přes jejich hranice.
+        // Úplně první je jeden odstavec nebo nadpis: bez tečky by splynul s tím, co je kolem.
+        const breaksBetween = (selector) => {
+            const ownerOf = new Map();
+            const breaks = [];
+            let previous;
+            map.positions.forEach(({ element }, index) => {
+                let owner = ownerOf.get(element);
+                if (owner === undefined) {
+                    owner = typeof element.closest === 'function' ? element.closest(selector) : null;
+                    ownerOf.set(element, owner);
+                }
+                if (index > 0 && owner !== previous)
+                    breaks.push(index);
+                previous = owner;
+            });
+            return breaks;
+        };
+        const itemBreaks = breaksBetween(DEICTIC_ITEM_SELECTOR);
+        const blockBreaks = breaksBetween(DEICTIC_BLOCK_SELECTOR);
+        const whole = [];
+        const items = [];
+        const blocks = [];
+        const sentenceRegex = /[^.!?;\n]+(?:[.!?](?=\s|$)|$)/g;
+        let m;
+        while ((m = sentenceRegex.exec(map.text)) !== null) {
+            const from = m.index;
+            const to = from + m[0].length;
+            whole.push([from, to]);
+            for (const [breaks, target] of [[itemBreaks, items], [blockBreaks, blocks]]) {
+                const cuts = [from, ...breaks.filter((at) => at > from && at < to), to];
+                for (let i = 0; i + 1 < cuts.length; i++)
+                    target.push([cuts[i], cuts[i + 1]]);
             }
         }
-        return bestMatch;
+        const score = (ranges) => ranges.map(([from, to]) => scoreSegment(from, to));
+        return (_j = (_h = pickBest(score(blocks).filter((segment) => !(segment === null || segment === void 0 ? void 0 : segment.valueOnly)))) !== null && _h !== void 0 ? _h : pickBest(score(items))) !== null && _j !== void 0 ? _j : pickBest(score(whole).filter((segment) => !(segment === null || segment === void 0 ? void 0 : segment.valueOnly)));
     }
     clearDeicticHighlights(highlightName = 'framemind-source', scope) {
         var _a, _b, _c, _d, _e;
@@ -710,6 +876,8 @@ export class InPageActionDispatcher {
             searchOpts.root = options.root;
         if (options.minScore !== undefined)
             searchOpts.minScore = options.minScore;
+        if (options.evidence !== undefined)
+            searchOpts.evidence = options.evidence;
         const match = this.findDeicticTextMatch(queryOrQuote, searchOpts, scope);
         if (!match)
             return null;
@@ -746,10 +914,9 @@ export class InPageActionDispatcher {
         }
         if (options.scroll !== false && typeof match.subElement.scrollIntoView === 'function') {
             const reduceMotion = (_o = (_m = win === null || win === void 0 ? void 0 : win.matchMedia) === null || _m === void 0 ? void 0 : _m.call(win, '(prefers-reduced-motion: reduce)')) === null || _o === void 0 ? void 0 : _o.matches;
-            match.subElement.scrollIntoView({
-                behavior: reduceMotion ? 'auto' : 'smooth',
-                block: 'center',
-            });
+            const scrollOptions = { behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' };
+            match.subElement.scrollIntoView(scrollOptions);
+            this.scrollOnceVisible(match.subElement, { unfolded: true, steps: match.unfoldedSteps }, scrollOptions, scope);
         }
         const durationMs = (_p = options.durationMs) !== null && _p !== void 0 ? _p : 4000;
         if (options.calloutLabel) {
@@ -765,6 +932,7 @@ export class InPageActionDispatcher {
         return match;
     }
     groundEvidenceInDom(answerText, options = {}, scope) {
+        var _a, _b, _c;
         const raw = String(answerText !== null && answerText !== void 0 ? answerText : '').trim();
         if (!raw)
             return null;
@@ -776,20 +944,28 @@ export class InPageActionDispatcher {
                 candidates.push(q.replace(/^[„“"]|[“”"]$/g, '').trim());
             }
         }
-        // 2. Price / time / category anchors (e.g. "4 990 Kč", "16:30", "U-9")
-        const anchorRegex = /\b(?:\d{1,3}(?:\s?\d{3})*\s*(?:Kč|CZK|EUR|€)|\d{1,2}:\d{2}|U-\d{1,2})\b/gi;
-        let anchorMatch;
-        while ((anchorMatch = anchorRegex.exec(raw)) !== null) {
-            candidates.push(anchorMatch[0]);
-        }
-        // 3. Individual sentences of the answer
+        // 2. Individual sentences of the answer
         const sentences = raw
             .split(/(?<=[.!?])\s+/)
             .map((s) => s.trim())
             .filter((s) => s.length >= 12);
         candidates.push(...sentences);
+        // 3. Price / time / category anchors (e.g. "4 990 Kč", "16:30", "U-9"). Only when the
+        // page shows the value exactly once, otherwise it could point at a different item.
+        const anchorRegex = /(?<![\p{L}\d])(?:\d{1,3}(?:\s?\d{3})*\s*(?:Kč|CZK|EUR|€)|\d{1,2}:\d{2}|U-\d{1,2})(?![\p{L}\d])/giu;
+        const doc = this.getDocument(scope);
+        const root = typeof options.root === 'string'
+            ? this.findTargetElement(options.root, scope)
+            : (_c = (_a = options.root) !== null && _a !== void 0 ? _a : (_b = doc === null || doc === void 0 ? void 0 : doc.querySelector) === null || _b === void 0 ? void 0 : _b.call(doc, 'main')) !== null && _c !== void 0 ? _c : doc === null || doc === void 0 ? void 0 : doc.body;
+        const pageText = root ? this.buildDeicticTextMap(root, scope ? { scope } : {}).text : '';
+        for (const [anchor] of raw.matchAll(anchorRegex)) {
+            const folded = foldDeicticText(anchor);
+            const first = findPhrase(pageText, folded);
+            if (first >= 0 && findPhrase(pageText, folded, first + 1) < 0)
+                candidates.push(anchor);
+        }
         for (const candidate of candidates) {
-            const match = this.highlightTextRange(candidate, options, scope);
+            const match = this.highlightTextRange(candidate, { ...options, evidence: true }, scope);
             if (match)
                 return match;
         }
@@ -874,7 +1050,7 @@ export class InPageActionDispatcher {
             if (settled || elapsed >= maxWaitMs) {
                 cancelled = true;
                 if (options.clickOnLock) {
-                    this.clickElement(elem, { highlight: true, scroll: false }, scope);
+                    void this.clickElementAsync(elem, { highlight: true, scroll: false }, scope);
                 }
                 if (options.calloutLabel) {
                     this.showFovealCallout(elem, options.calloutLabel, {}, scope);
@@ -977,7 +1153,7 @@ export class InPageActionDispatcher {
         this.clearComparison(scope);
         const resolved = [];
         inputs.forEach((input, idx) => {
-            var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k;
+            var _a, _b, _c, _d, _e, _f, _g, _h, _j;
             const itemObj = typeof input === 'string' || (typeof input === 'object' && input !== null && !('target' in input) && !('selector' in input))
                 ? { target: input }
                 : input;
@@ -987,18 +1163,20 @@ export class InPageActionDispatcher {
             let elem = this.findTargetElement(rawTarget, scope);
             if (!elem && typeof rawTarget === 'string') {
                 const deictic = this.findDeicticTextMatch(rawTarget, { includeHidden: true }, scope);
-                elem = (_c = (_b = deictic === null || deictic === void 0 ? void 0 : deictic.containerElement) !== null && _b !== void 0 ? _b : deictic === null || deictic === void 0 ? void 0 : deictic.subElement) !== null && _c !== void 0 ? _c : null;
+                elem = (_b = [deictic === null || deictic === void 0 ? void 0 : deictic.containerElement, deictic === null || deictic === void 0 ? void 0 : deictic.subElement]
+                    .find(found => found && !resolved.some(item => item.element === found))) !== null && _b !== void 0 ? _b : null;
             }
-            if (!elem)
+            // Tutéž věc nejde porovnat samu se sebou.
+            if (!elem || resolved.some(item => item.element === elem))
                 return;
             if (options.autoUnfold !== false) {
                 this.unfoldAncestors(elem, scope);
             }
-            const badge = (_e = (_d = itemObj.badge) !== null && _d !== void 0 ? _d : CIRCLED_NUMERALS[idx]) !== null && _e !== void 0 ? _e : `(${idx + 1})`;
-            const label = (_f = itemObj.label) !== null && _f !== void 0 ? _f : ((elem.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48) || `Položka ${idx + 1}`);
-            (_h = (_g = elem.classList) === null || _g === void 0 ? void 0 : _g.add) === null || _h === void 0 ? void 0 : _h.call(_g, 'fm-compare-target');
-            (_j = elem.setAttribute) === null || _j === void 0 ? void 0 : _j.call(elem, 'data-fm-compare-badge', badge);
-            (_k = elem.setAttribute) === null || _k === void 0 ? void 0 : _k.call(elem, 'data-fm-compare-index', String(idx));
+            const badge = (_d = (_c = itemObj.badge) !== null && _c !== void 0 ? _c : CIRCLED_NUMERALS[idx]) !== null && _d !== void 0 ? _d : `(${idx + 1})`;
+            const label = (_e = itemObj.label) !== null && _e !== void 0 ? _e : ((elem.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48) || `Položka ${idx + 1}`);
+            (_g = (_f = elem.classList) === null || _f === void 0 ? void 0 : _f.add) === null || _g === void 0 ? void 0 : _g.call(_f, 'fm-compare-target');
+            (_h = elem.setAttribute) === null || _h === void 0 ? void 0 : _h.call(elem, 'data-fm-compare-badge', badge);
+            (_j = elem.setAttribute) === null || _j === void 0 ? void 0 : _j.call(elem, 'data-fm-compare-index', String(idx));
             resolved.push({ element: elem, badge, label });
         });
         const focus = (activeIdx) => {
@@ -1150,13 +1328,28 @@ export class InPageActionDispatcher {
                 if (parts.length < 2)
                     return false;
                 const handle = this.compareElements(parts, {}, scope);
-                return Boolean(handle);
+                if (handle.items.length >= 2)
+                    return true;
+                handle.clear();
+                return false;
             }
             default: {
                 // Broadcast custom event for framework listeners
                 return this.dispatchCustomEvent(`framemind:action:${action.tool}`, action.args, undefined, scope);
             }
         }
+    }
+    /** Jako dispatchAction, ale u kliknutí počká, až stránka změnu ukáže. */
+    async dispatchActionAsync(action, scope) {
+        return this.dispatchStep(action, scope);
+    }
+    /** Čeká se jen u kliknutí, na které stránka ještě nezareagovala. */
+    dispatchStep(action, scope) {
+        if (action.tool !== 'click_element' && action.tool !== 'switch_tab' && action.tool !== 'open_accordion') {
+            return this.dispatchAction(action, scope);
+        }
+        const selector = action.args.selector || action.args.target || action.args.id;
+        return selector ? this.clickAndVerify(selector, { expected: action.tool }, scope) : false;
     }
     runActionChain(stepsInput, options = {}) {
         var _a, _b;
@@ -1195,32 +1388,20 @@ export class InPageActionDispatcher {
             if (!step || cancelled || id !== this.chainId)
                 return;
             const stepDelay = index === 0 ? ((_a = step.delayMs) !== null && _a !== void 0 ? _a : 0) : ((_b = step.delayMs) !== null && _b !== void 0 ? _b : defaultStepDelayMs);
-            const execTimer = setTimeout(() => {
-                var _a, _b, _c, _d, _e;
-                this.chainTimers.delete(execTimer);
+            const finish = (done, target) => {
+                var _a, _b, _c, _d;
                 if (cancelled || id !== this.chainId)
                     return;
-                let target;
-                try {
-                    target = this.resolveActionTarget(step.action, options.scope);
-                    if (!this.dispatchAction(step.action, options.scope)) {
-                        cancelAll();
-                        (_a = options.onFailed) === null || _a === void 0 ? void 0 : _a.call(options, index);
-                        return;
-                    }
-                }
-                catch {
+                if (!done) {
                     cancelAll();
-                    (_b = options.onFailed) === null || _b === void 0 ? void 0 : _b.call(options, index);
+                    (_a = options.onFailed) === null || _a === void 0 ? void 0 : _a.call(options, index);
                     return;
                 }
-                if (cancelled || id !== this.chainId)
-                    return;
-                (_c = options.onStep) === null || _c === void 0 ? void 0 : _c.call(options, step, target, index);
+                (_b = options.onStep) === null || _b === void 0 ? void 0 : _b.call(options, step, target, index);
                 if (cancelled || id !== this.chainId)
                     return;
                 if (target && options.onPointTarget) {
-                    const settle = (_d = step.settleMs) !== null && _d !== void 0 ? _d : defaultSettleMs;
+                    const settle = (_c = step.settleMs) !== null && _c !== void 0 ? _c : defaultSettleMs;
                     const pointTimer = setTimeout(() => {
                         var _a;
                         this.chainTimers.delete(pointTimer);
@@ -1237,9 +1418,25 @@ export class InPageActionDispatcher {
                     const disarmTimer = setTimeout(() => {
                         this.chainTimers.delete(disarmTimer);
                         this.interruptWatcher.disarm(options.scope);
-                    }, ((_e = step.settleMs) !== null && _e !== void 0 ? _e : defaultSettleMs) + 250);
+                    }, ((_d = step.settleMs) !== null && _d !== void 0 ? _d : defaultSettleMs) + 250);
                     this.chainTimers.add(disarmTimer);
                 }
+            };
+            const execTimer = setTimeout(() => {
+                this.chainTimers.delete(execTimer);
+                if (cancelled || id !== this.chainId)
+                    return;
+                let target = null;
+                let result = false;
+                try {
+                    target = this.resolveActionTarget(step.action, options.scope);
+                    result = this.dispatchStep(step.action, options.scope);
+                }
+                catch { }
+                if (typeof result === 'boolean')
+                    finish(result, target);
+                else
+                    result.then((done) => finish(done, target), () => finish(false, target));
             }, stepDelay);
             this.chainTimers.add(execTimer);
         };
@@ -1318,6 +1515,10 @@ export class InPageActionDispatcher {
     undoLastAction() {
         return this.transactions.rollbackLast();
     }
+    /** Vrátí poslední akci a počká, až to stránka ukáže. */
+    undoLastActionAsync() {
+        return this.transactions.rollbackLastAsync();
+    }
     undoAllActions() {
         return this.transactions.rollbackAll();
     }
@@ -1328,6 +1529,7 @@ export class InPageActionDispatcher {
         return this.transactions.getHistory();
     }
     cleanup(scope) {
+        this.epoch += 1;
         this.transactions.clear();
         this.cancelActionChain(scope);
         for (const [elem, timer] of this.activeTimers) {
