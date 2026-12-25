@@ -1234,7 +1234,7 @@ export class InPageActionDispatcher {
       ? this.findTargetElement(options.root, scope)
       : options.root ?? doc?.querySelector?.('main') ?? doc?.body;
     const pageText = root ? this.buildDeicticTextMap(root, scope ? { scope } : {}).text : '';
-    for (const [anchor] of raw.matchAll(anchorRegex)) {
+    for (const anchor of raw.match(anchorRegex) ?? []) {
       const folded = foldDeicticText(anchor);
       const first = findPhrase(pageText, folded);
       if (first >= 0 && findPhrase(pageText, folded, first + 1) < 0) candidates.push(anchor);

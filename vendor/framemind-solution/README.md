@@ -9,6 +9,8 @@ Version 4.1.0 makes GhostPilot reliable on real pages (verified on a real DOM wi
 - **More field types**: `select` (by value or unambiguous label), `date` (ISO or Czech format), `time` and `number`. A value the field does not accept leaves it unchanged. Passwords, payment data, files and checkboxes stay blocked.
 - **Evidence highlighting**: "4 990 Kč" no longer matches inside "14 990 Kč", an amount shown at several places is not used as evidence on its own, and list items or cards are not merged into one sentence.
 - **Comparison** succeeds only when two different elements were found.
+- Evidence is searched inside one paragraph or heading first, so a general sentence no longer marks the start of a long block.
+- An amount in CZK is read as a budget only when the visitor states a budget ("do 20 000 Kč", "mám rozpočet…"), not when they quote a price.
 
 Version 4.0.0 hardens autonomous GhostPilot actions, speech privacy boundaries, and Czech turn-taking:
 - **Hardened GhostPilot Action Verification (`ClickSafety`, `InPageActionDispatcher`, `ActionTransactionLog`)**: Blocks submit, payment, consent and credential controls before click execution; halts dependent action chains when an earlier step fails; verifies post-action DOM outcomes; and releases undo state immediately when chat is cleared.

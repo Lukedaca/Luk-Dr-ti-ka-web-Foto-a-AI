@@ -932,7 +932,7 @@ export class InPageActionDispatcher {
         return match;
     }
     groundEvidenceInDom(answerText, options = {}, scope) {
-        var _a, _b, _c;
+        var _a, _b, _c, _d;
         const raw = String(answerText !== null && answerText !== void 0 ? answerText : '').trim();
         if (!raw)
             return null;
@@ -958,7 +958,7 @@ export class InPageActionDispatcher {
             ? this.findTargetElement(options.root, scope)
             : (_c = (_a = options.root) !== null && _a !== void 0 ? _a : (_b = doc === null || doc === void 0 ? void 0 : doc.querySelector) === null || _b === void 0 ? void 0 : _b.call(doc, 'main')) !== null && _c !== void 0 ? _c : doc === null || doc === void 0 ? void 0 : doc.body;
         const pageText = root ? this.buildDeicticTextMap(root, scope ? { scope } : {}).text : '';
-        for (const [anchor] of raw.matchAll(anchorRegex)) {
+        for (const anchor of (_d = raw.match(anchorRegex)) !== null && _d !== void 0 ? _d : []) {
             const folded = foldDeicticText(anchor);
             const first = findPhrase(pageText, folded);
             if (first >= 0 && findPhrase(pageText, folded, first + 1) < 0)
