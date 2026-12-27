@@ -1,4 +1,4 @@
-import { isUnsafeAutonomousClick } from './ClickSafety.js';
+import { canWriteField, isUnsafeAutonomousClick } from './ClickSafety.js';
 const MAX_TARGET_LENGTH = 320;
 function isHostMatchingApex(hostname, apex) {
     const host = hostname.toLowerCase().replace(/\.$/, '');
@@ -294,6 +294,146 @@ export function collectDomSiteMenus(rootDoc, options) {
 }
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const AGENT_UI_SELECTOR = '[data-fm-agent-ui], [data-chat-panel]';
+function computeAccessibleName(el, doc) {
+    var _a, _b, _c, _d, _e, _f, _g;
+    const ariaLabel = String(((_a = el === null || el === void 0 ? void 0 : el.getAttribute) === null || _a === void 0 ? void 0 : _a.call(el, 'aria-label')) || '').trim();
+    if (ariaLabel)
+        return ariaLabel.slice(0, 80);
+    const labelledBy = String(((_b = el === null || el === void 0 ? void 0 : el.getAttribute) === null || _b === void 0 ? void 0 : _b.call(el, 'aria-labelledby')) || '').trim();
+    if (labelledBy && doc && typeof doc.getElementById === 'function') {
+        const parts = labelledBy
+            .split(/\s+/)
+            .map((id) => { var _a; return ((_a = doc.getElementById(id)) === null || _a === void 0 ? void 0 : _a.textContent) || ''; })
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (parts)
+            return parts.slice(0, 80);
+    }
+    const id = String(((_c = el === null || el === void 0 ? void 0 : el.getAttribute) === null || _c === void 0 ? void 0 : _c.call(el, 'id')) || (el === null || el === void 0 ? void 0 : el.id) || '').trim();
+    if (id && SAFE_ID_RE.test(id) && doc && typeof doc.querySelector === 'function') {
+        try {
+            const labelEl = doc.querySelector(`label[for="${id}"]`);
+            const labelText = String((labelEl === null || labelEl === void 0 ? void 0 : labelEl.textContent) || '').replace(/\s+/g, ' ').trim();
+            if (labelText)
+                return labelText.slice(0, 80);
+        }
+        catch { }
+    }
+    const wrappingLabel = (_d = el === null || el === void 0 ? void 0 : el.closest) === null || _d === void 0 ? void 0 : _d.call(el, 'label');
+    if (wrappingLabel && wrappingLabel !== el) {
+        const labelText = String(wrappingLabel.textContent || '').replace(/\s+/g, ' ').trim();
+        if (labelText)
+            return labelText.slice(0, 80);
+    }
+    const fallback = String((el === null || el === void 0 ? void 0 : el.textContent) || ((_e = el === null || el === void 0 ? void 0 : el.getAttribute) === null || _e === void 0 ? void 0 : _e.call(el, 'placeholder')) || ((_f = el === null || el === void 0 ? void 0 : el.getAttribute) === null || _f === void 0 ? void 0 : _f.call(el, 'title')) || ((_g = el === null || el === void 0 ? void 0 : el.getAttribute) === null || _g === void 0 ? void 0 : _g.call(el, 'name')) || id || '')
+        .replace(/[\u0000-\u001f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .replace(/[\s+×▾▼▲▸►›»]+$/u, '')
+        .trim();
+    return fallback.slice(0, 80);
+}
+function findNearestSectionHeading(el) {
+    var _a;
+    const container = (_a = el === null || el === void 0 ? void 0 : el.closest) === null || _a === void 0 ? void 0 : _a.call(el, 'section, article, fieldset, .price-card, .card, main');
+    if (!container || typeof container.querySelector !== 'function')
+        return undefined;
+    const heading = container.querySelector('h1, h2, h3, h4, legend');
+    const text = String((heading === null || heading === void 0 ? void 0 : heading.textContent) || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    return text || undefined;
+}
+/**
+ * Builds a structural-drift-resistant semantic fingerprint for an interactive DOM element (G4).
+ */
+export function buildElementFingerprint(el, doc) {
+    var _a, _b;
+    const tag = String((el === null || el === void 0 ? void 0 : el.tagName) || '').toLowerCase() || 'element';
+    const explicitRole = String(((_a = el === null || el === void 0 ? void 0 : el.getAttribute) === null || _a === void 0 ? void 0 : _a.call(el, 'role')) || '').trim().toLowerCase();
+    const role = explicitRole || (tag === 'details' || tag === 'summary' ? 'accordion' : tag);
+    const accessibleName = computeAccessibleName(el, doc);
+    const sectionHeading = findNearestSectionHeading(el);
+    const inputType = tag === 'input'
+        ? String(((_b = el === null || el === void 0 ? void 0 : el.getAttribute) === null || _b === void 0 ? void 0 : _b.call(el, 'type')) || (el === null || el === void 0 ? void 0 : el.type) || 'text').toLowerCase()
+        : undefined;
+    return {
+        role,
+        tag,
+        accessibleName,
+        ...(sectionHeading ? { sectionHeading } : {}),
+        ...(inputType ? { inputType } : {}),
+    };
+}
+/**
+ * Self-healing A11y target lookup (G4): recovers an interactive element by its semantic
+ * fingerprint (ARIA role, accessible name, section heading) when template changes break
+ * previously cached CSS or :nth-of-type selectors.
+ */
+export function findElementByFingerprint(fingerprint, rootDoc) {
+    var _a;
+    const doc = rootDoc !== null && rootDoc !== void 0 ? rootDoc : (typeof document !== 'undefined' ? document : null);
+    if (!doc || typeof doc.querySelectorAll !== 'function')
+        return null;
+    const wantedName = normalizeNavText(fingerprint === null || fingerprint === void 0 ? void 0 : fingerprint.accessibleName);
+    if (!wantedName)
+        return null;
+    const wantedTokens = meaningfulTokens(wantedName);
+    const wantedHeading = normalizeNavText(fingerprint.sectionHeading || '');
+    const isField = ['input', 'textarea', 'select'].includes(fingerprint.tag);
+    const candidateSelector = isField
+        ? 'input, textarea, select'
+        : 'section[id], [data-section], [role="tab"], [data-tab], [data-filter], [data-service], details, summary, button, [role="button"], [data-fm-action]';
+    let candidates = [];
+    try {
+        candidates = Array.from(doc.querySelectorAll(candidateSelector));
+    }
+    catch {
+        return null;
+    }
+    let best = null;
+    for (const el of candidates) {
+        if (!el || ((_a = el.closest) === null || _a === void 0 ? void 0 : _a.call(el, AGENT_UI_SELECTOR)))
+            continue;
+        if (isField) {
+            if (!canWriteField(el))
+                continue;
+        }
+        else if (fingerprint.tag !== 'section' && isUnsafeAutonomousClick(el)) {
+            continue;
+        }
+        const actual = buildElementFingerprint(el, doc);
+        const actualName = normalizeNavText(actual.accessibleName);
+        if (!actualName)
+            continue;
+        let score = 0;
+        if (actualName === wantedName) {
+            score += 100;
+        }
+        else if (actualName.includes(wantedName) || wantedName.includes(actualName)) {
+            score += 65;
+        }
+        else if (wantedTokens.length > 0) {
+            const actualTokens = meaningfulTokens(actualName);
+            const matched = wantedTokens.filter((q) => actualTokens.some((c) => tokenMatches(q, c)));
+            if (matched.length === wantedTokens.length)
+                score += 55;
+            else if (matched.length > 0)
+                score += Math.round((matched.length / wantedTokens.length) * 40);
+        }
+        if (score < 40)
+            continue;
+        if (actual.role === fingerprint.role)
+            score += 25;
+        if (actual.tag === fingerprint.tag)
+            score += 15;
+        if (wantedHeading && actual.sectionHeading && normalizeNavText(actual.sectionHeading) === wantedHeading) {
+            score += 30;
+        }
+        if (score >= 70 && (!best || score > best.score)) {
+            best = { element: el, score };
+        }
+    }
+    return best;
+}
 /**
  * Selektor, který v aktuální stránce ukazuje právě na tento prvek. Skutečné weby id
  * většinou nemají, proto se cesta skládá za běhu ze živé struktury stránky.
@@ -334,7 +474,7 @@ function liveSelectorFor(el, doc, preferred = []) {
     return '';
 }
 export function collectDomInteractiveTargets(rootDoc, options) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s, _t;
     try {
         const doc = rootDoc !== null && rootDoc !== void 0 ? rootDoc : (typeof document !== 'undefined' ? document : null);
         if (!doc || typeof doc.querySelectorAll !== 'function')
@@ -369,6 +509,7 @@ export function collectDomInteractiveTargets(rootDoc, options) {
                 selector: `#${id}`,
                 kind: 'section',
                 tool: 'scroll_to',
+                fingerprint: buildElementFingerprint(sec, doc),
             });
         }
         // 2. Tabs & category filters
@@ -393,6 +534,7 @@ export function collectDomInteractiveTargets(rootDoc, options) {
                 selector,
                 kind: 'tab',
                 tool: 'switch_tab',
+                fingerprint: buildElementFingerprint(tab, doc),
             });
         }
         // 3. Accordions: <details> and buttons with aria-expanded (site menus are handled separately)
@@ -420,6 +562,7 @@ export function collectDomInteractiveTargets(rootDoc, options) {
                 selector,
                 kind: 'accordion',
                 tool: 'open_accordion',
+                fingerprint: buildElementFingerprint(details, doc),
             });
         });
         // 4. Explicit agent action buttons
@@ -443,6 +586,33 @@ export function collectDomInteractiveTargets(rootDoc, options) {
                 selector,
                 kind: 'button',
                 tool: 'click_element',
+                fingerprint: buildElementFingerprint(btn, doc),
+            });
+        }
+        // 5. Safe writable form fields (strictly gated by ClickSafety.canWriteField)
+        const fields = Array.from(doc.querySelectorAll('input, textarea, select'));
+        for (const field of fields) {
+            if (((_r = field.closest) === null || _r === void 0 ? void 0 : _r.call(field, AGENT_UI_SELECTOR)) || !canWriteField(field))
+                continue;
+            const fp = buildElementFingerprint(field, doc);
+            if (!fp.accessibleName || fp.accessibleName.length < 2)
+                continue;
+            const id = (((_s = field.getAttribute) === null || _s === void 0 ? void 0 : _s.call(field, 'id')) || field.id || '').trim();
+            const name = (((_t = field.getAttribute) === null || _t === void 0 ? void 0 : _t.call(field, 'name')) || '').trim();
+            const preferred = [
+                ...(SAFE_ID_RE.test(id) ? [`#${id}`] : []),
+                ...(SAFE_ID_RE.test(name) ? [`[name="${name}"]`] : []),
+            ];
+            const selector = liveSelectorFor(field, doc, preferred);
+            if (!selector)
+                continue;
+            pushTarget({
+                id: id || name || selector,
+                label: fp.accessibleName,
+                selector,
+                kind: 'field',
+                tool: 'fill_field',
+                fingerprint: fp,
             });
         }
         return out;

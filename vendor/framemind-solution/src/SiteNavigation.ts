@@ -1,5 +1,5 @@
-import type { InteractiveTarget, ResolvedAction, SiteLink, SiteMenu } from './types.js';
-import { isUnsafeAutonomousClick } from './ClickSafety.js';
+import type { ElementFingerprint, InteractiveTarget, ResolvedAction, SiteLink, SiteMenu } from './types.js';
+import { canWriteField, isUnsafeAutonomousClick, type WritableField } from './ClickSafety.js';
 
 const MAX_TARGET_LENGTH = 320;
 
@@ -329,6 +329,143 @@ export function collectDomSiteMenus(
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const AGENT_UI_SELECTOR = '[data-fm-agent-ui], [data-chat-panel]';
 
+function computeAccessibleName(el: any, doc: any): string {
+  const ariaLabel = String(el?.getAttribute?.('aria-label') || '').trim();
+  if (ariaLabel) return ariaLabel.slice(0, 80);
+
+  const labelledBy = String(el?.getAttribute?.('aria-labelledby') || '').trim();
+  if (labelledBy && doc && typeof doc.getElementById === 'function') {
+    const parts = labelledBy
+      .split(/\s+/)
+      .map((id) => doc.getElementById(id)?.textContent || '')
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (parts) return parts.slice(0, 80);
+  }
+
+  const id = String(el?.getAttribute?.('id') || el?.id || '').trim();
+  if (id && SAFE_ID_RE.test(id) && doc && typeof doc.querySelector === 'function') {
+    try {
+      const labelEl = doc.querySelector(`label[for="${id}"]`);
+      const labelText = String(labelEl?.textContent || '').replace(/\s+/g, ' ').trim();
+      if (labelText) return labelText.slice(0, 80);
+    } catch {}
+  }
+
+  const wrappingLabel = el?.closest?.('label');
+  if (wrappingLabel && wrappingLabel !== el) {
+    const labelText = String(wrappingLabel.textContent || '').replace(/\s+/g, ' ').trim();
+    if (labelText) return labelText.slice(0, 80);
+  }
+
+  const fallback = String(
+    el?.textContent || el?.getAttribute?.('placeholder') || el?.getAttribute?.('title') || el?.getAttribute?.('name') || id || '',
+  )
+    .replace(/[\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/[\s+×▾▼▲▸►›»]+$/u, '')
+    .trim();
+  return fallback.slice(0, 80);
+}
+
+function findNearestSectionHeading(el: any): string | undefined {
+  const container = el?.closest?.('section, article, fieldset, .price-card, .card, main');
+  if (!container || typeof container.querySelector !== 'function') return undefined;
+  const heading = container.querySelector('h1, h2, h3, h4, legend');
+  const text = String(heading?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return text || undefined;
+}
+
+/**
+ * Builds a structural-drift-resistant semantic fingerprint for an interactive DOM element (G4).
+ */
+export function buildElementFingerprint(el: any, doc?: any): ElementFingerprint {
+  const tag = String(el?.tagName || '').toLowerCase() || 'element';
+  const explicitRole = String(el?.getAttribute?.('role') || '').trim().toLowerCase();
+  const role = explicitRole || (tag === 'details' || tag === 'summary' ? 'accordion' : tag);
+  const accessibleName = computeAccessibleName(el, doc);
+  const sectionHeading = findNearestSectionHeading(el);
+  const inputType = tag === 'input'
+    ? String(el?.getAttribute?.('type') || el?.type || 'text').toLowerCase()
+    : undefined;
+  return {
+    role,
+    tag,
+    accessibleName,
+    ...(sectionHeading ? { sectionHeading } : {}),
+    ...(inputType ? { inputType } : {}),
+  };
+}
+
+/**
+ * Self-healing A11y target lookup (G4): recovers an interactive element by its semantic
+ * fingerprint (ARIA role, accessible name, section heading) when template changes break
+ * previously cached CSS or :nth-of-type selectors.
+ */
+export function findElementByFingerprint(
+  fingerprint: ElementFingerprint,
+  rootDoc?: any,
+): { element: Element; score: number } | null {
+  const doc = rootDoc ?? (typeof document !== 'undefined' ? document : null);
+  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+  const wantedName = normalizeNavText(fingerprint?.accessibleName);
+  if (!wantedName) return null;
+
+  const wantedTokens = meaningfulTokens(wantedName);
+  const wantedHeading = normalizeNavText(fingerprint.sectionHeading || '');
+  const isField = ['input', 'textarea', 'select'].includes(fingerprint.tag);
+  const candidateSelector = isField
+    ? 'input, textarea, select'
+    : 'section[id], [data-section], [role="tab"], [data-tab], [data-filter], [data-service], details, summary, button, [role="button"], [data-fm-action]';
+
+  let candidates: any[] = [];
+  try {
+    candidates = Array.from(doc.querySelectorAll(candidateSelector));
+  } catch {
+    return null;
+  }
+
+  let best: { element: Element; score: number } | null = null;
+  for (const el of candidates) {
+    if (!el || el.closest?.(AGENT_UI_SELECTOR)) continue;
+    if (isField) {
+      if (!canWriteField(el as WritableField)) continue;
+    } else if (fingerprint.tag !== 'section' && isUnsafeAutonomousClick(el)) {
+      continue;
+    }
+
+    const actual = buildElementFingerprint(el, doc);
+    const actualName = normalizeNavText(actual.accessibleName);
+    if (!actualName) continue;
+
+    let score = 0;
+    if (actualName === wantedName) {
+      score += 100;
+    } else if (actualName.includes(wantedName) || wantedName.includes(actualName)) {
+      score += 65;
+    } else if (wantedTokens.length > 0) {
+      const actualTokens = meaningfulTokens(actualName);
+      const matched = wantedTokens.filter((q) => actualTokens.some((c) => tokenMatches(q, c)));
+      if (matched.length === wantedTokens.length) score += 55;
+      else if (matched.length > 0) score += Math.round((matched.length / wantedTokens.length) * 40);
+    }
+
+    if (score < 40) continue;
+    if (actual.role === fingerprint.role) score += 25;
+    if (actual.tag === fingerprint.tag) score += 15;
+    if (wantedHeading && actual.sectionHeading && normalizeNavText(actual.sectionHeading) === wantedHeading) {
+      score += 30;
+    }
+
+    if (score >= 70 && (!best || score > best.score)) {
+      best = { element: el as Element, score };
+    }
+  }
+
+  return best;
+}
+
 /**
  * Selektor, který v aktuální stránce ukazuje právě na tento prvek. Skutečné weby id
  * většinou nemají, proto se cesta skládá za běhu ze živé struktury stránky.
@@ -394,6 +531,7 @@ export function collectDomInteractiveTargets(
         selector: `#${id}`,
         kind: 'section',
         tool: 'scroll_to',
+        fingerprint: buildElementFingerprint(sec, doc),
       });
     }
 
@@ -417,6 +555,7 @@ export function collectDomInteractiveTargets(
         selector,
         kind: 'tab',
         tool: 'switch_tab',
+        fingerprint: buildElementFingerprint(tab, doc),
       });
     }
 
@@ -439,6 +578,7 @@ export function collectDomInteractiveTargets(
         selector,
         kind: 'accordion',
         tool: 'open_accordion',
+        fingerprint: buildElementFingerprint(details, doc),
       });
     });
 
@@ -459,6 +599,31 @@ export function collectDomInteractiveTargets(
         selector,
         kind: 'button',
         tool: 'click_element',
+        fingerprint: buildElementFingerprint(btn, doc),
+      });
+    }
+
+    // 5. Safe writable form fields (strictly gated by ClickSafety.canWriteField)
+    const fields = Array.from(doc.querySelectorAll('input, textarea, select')) as any[];
+    for (const field of fields) {
+      if (field.closest?.(AGENT_UI_SELECTOR) || !canWriteField(field as WritableField)) continue;
+      const fp = buildElementFingerprint(field, doc);
+      if (!fp.accessibleName || fp.accessibleName.length < 2) continue;
+      const id = (field.getAttribute?.('id') || field.id || '').trim();
+      const name = (field.getAttribute?.('name') || '').trim();
+      const preferred = [
+        ...(SAFE_ID_RE.test(id) ? [`#${id}`] : []),
+        ...(SAFE_ID_RE.test(name) ? [`[name="${name}"]`] : []),
+      ];
+      const selector = liveSelectorFor(field, doc, preferred);
+      if (!selector) continue;
+      pushTarget({
+        id: id || name || selector,
+        label: fp.accessibleName,
+        selector,
+        kind: 'field',
+        tool: 'fill_field',
+        fingerprint: fp,
       });
     }
 

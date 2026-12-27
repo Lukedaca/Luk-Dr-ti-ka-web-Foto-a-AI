@@ -1,4 +1,6 @@
 import { canWriteField, isUnsafeAutonomousClick, normalizeFieldValue } from './ClickSafety.js';
+import { SafetyShield } from './SafetyShield.js';
+import { findElementByFingerprint } from './SiteNavigation.js';
 import { ActionTransactionLog, querySelectorDeep, readSelectedState, setFormFieldValueSafe, verifyDomActionOutcome, waitForDomState, } from './ActionTransactionLog.js';
 const CIRCLED_NUMERALS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
 const DEICTIC_SKIP_SELECTOR = '[data-chat-panel], [data-fm-ui], [data-fm-agent-ui], [data-fm-callout], [data-private], [data-sensitive], script, style, template, noscript';
@@ -66,19 +68,57 @@ export function computeMinimumJerkTrajectoryPoint(fromOrX0, toOrY0, tOrX1, maxAr
 }
 export const CROSS_PAGE_ACTION_STORAGE_KEY = 'framemind:pending_dom_action:v1';
 const DEFAULT_CROSS_PAGE_TTL_MS = 15000;
-// Cross-page storage is limited to a short-lived visual pointer. Never carry
-// speech, form content, arbitrary action arguments or URL parameters.
+const MAX_CROSS_PAGE_STEPS = 3;
+const SAFE_VISUAL_TARGET_RE = /^#?[A-Za-z][\w-]{0,95}$/;
+const SAFE_COMPARE_ITEM_RE = /^[A-Za-zÀ-ž0-9#&.\s-]{2,64}$/;
+function sanitizeVisualStep(step) {
+    var _a, _b, _c, _d;
+    if (!step || typeof step.tool !== 'string')
+        return null;
+    if (step.tool === 'highlight_element' || step.tool === 'switch_tab' || step.tool === 'open_accordion') {
+        const target = (_b = (_a = step.args) === null || _a === void 0 ? void 0 : _a.target) !== null && _b !== void 0 ? _b : (_c = step.args) === null || _c === void 0 ? void 0 : _c.selector;
+        if (typeof target !== 'string' || !SAFE_VISUAL_TARGET_RE.test(target))
+            return null;
+        return { id: 'handoff', tool: step.tool, args: { target } };
+    }
+    if (step.tool === 'compare_elements') {
+        const raw = (_d = step.args) === null || _d === void 0 ? void 0 : _d.targets;
+        if (typeof raw !== 'string')
+            return null;
+        const parts = raw
+            .split('|')
+            .map((p) => p.trim())
+            .filter((p) => p.length >= 2 && SAFE_COMPARE_ITEM_RE.test(p) && SafetyShield.sanitizePii(p) === p);
+        if (parts.length < 2 || parts.length > 4)
+            return null;
+        return { id: 'handoff', tool: 'compare_elements', args: { targets: parts.join('|') } };
+    }
+    return null;
+}
+// Cross-page storage is limited to short-lived visual pointers/missions. Never carry
+// speech, form content, arbitrary action arguments, PII or URL parameters.
 function visualPointer(input) {
-    var _a;
-    const { action, targetPath, createdAt, ttlMs = DEFAULT_CROSS_PAGE_TTL_MS } = input;
-    const target = (_a = action === null || action === void 0 ? void 0 : action.args) === null || _a === void 0 ? void 0 : _a.target;
-    if ((action === null || action === void 0 ? void 0 : action.tool) !== 'highlight_element' || typeof target !== 'string'
-        || !/^#?[A-Za-z][\w-]{0,95}$/.test(target)
-        || typeof targetPath !== 'string' || !/^\/(?!\/)[\w/-]{0,180}$/.test(targetPath)
+    const { action, steps, targetPath, createdAt, ttlMs = DEFAULT_CROSS_PAGE_TTL_MS } = input;
+    if (typeof targetPath !== 'string' || !/^\/(?!\/)[\w/-]{0,180}$/.test(targetPath)
         || !Number.isSafeInteger(createdAt) || !Number.isSafeInteger(ttlMs)
         || ttlMs <= 0 || ttlMs > DEFAULT_CROSS_PAGE_TTL_MS)
         return null;
-    return { targetPath, createdAt, ttlMs, action: { id: 'handoff', tool: 'highlight_element', args: { target } } };
+    const cleanAction = sanitizeVisualStep(action);
+    if (!cleanAction)
+        return null;
+    if (Array.isArray(steps) && steps.length > 0) {
+        if (steps.length > MAX_CROSS_PAGE_STEPS)
+            return null;
+        const cleanSteps = [];
+        for (const s of steps) {
+            const clean = sanitizeVisualStep(s);
+            if (!clean)
+                return null;
+            cleanSteps.push(clean);
+        }
+        return { targetPath, createdAt, ttlMs, action: cleanAction, steps: cleanSteps };
+    }
+    return { targetPath, createdAt, ttlMs, action: cleanAction };
 }
 const DEFAULT_INTERRUPT_EVENTS = ['wheel', 'pointerdown', 'touchstart', 'keydown'];
 const DEFAULT_IGNORE_SELECTOR = '[data-chat-panel], #chatbot-tour-hud, .chatbot-tour-overlay, #chatbot-ghost-cursor, [data-fm-agent-ui]';
@@ -230,6 +270,22 @@ export class InPageActionDispatcher {
         catch {
             return null;
         }
+    }
+    /**
+     * Resolves a target element by selector first, then automatically falls back to
+     * self-healing A11y fingerprint lookup (G4) if the host DOM structure drifted.
+     */
+    findTargetWithHealing(target, fingerprint, scope) {
+        const direct = this.findTargetElement(target, scope);
+        if (direct)
+            return { element: direct, healed: false };
+        if (!fingerprint)
+            return { element: null, healed: false };
+        const doc = this.getDocument(scope);
+        if (!doc)
+            return { element: null, healed: false };
+        const recovered = findElementByFingerprint(fingerprint, doc);
+        return recovered ? { element: recovered.element, healed: true } : { element: null, healed: false };
     }
     unfoldAncestors(target, scope) {
         var _a, _b, _c, _d, _e, _f, _g, _h;
@@ -1461,6 +1517,7 @@ export class InPageActionDispatcher {
                 action: payload.action,
                 createdAt: (_b = payload.createdAt) !== null && _b !== void 0 ? _b : Date.now(),
                 ttlMs: (_c = payload.ttlMs) !== null && _c !== void 0 ? _c : DEFAULT_CROSS_PAGE_TTL_MS,
+                ...(payload.steps !== undefined ? { steps: payload.steps } : {}),
                 ...(payload.targetPath !== undefined ? { targetPath: payload.targetPath } : {}),
                 ...(payload.caption !== undefined ? { caption: payload.caption } : {}),
             };
@@ -1474,6 +1531,21 @@ export class InPageActionDispatcher {
         catch {
             return false;
         }
+    }
+    /**
+     * Schedules a bounded, allowlisted multi-step visual mission across page navigation (G3).
+     */
+    scheduleCrossPageMission(targetPath, steps, options = {}, scope) {
+        if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_CROSS_PAGE_STEPS)
+            return false;
+        const first = steps[0];
+        return this.scheduleCrossPageAction({
+            targetPath,
+            action: first,
+            steps,
+            ...(options.createdAt !== undefined ? { createdAt: options.createdAt } : {}),
+            ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+        }, scope);
     }
     consumeCrossPageAction(currentPathname, scope, now = Date.now()) {
         var _a, _b, _c, _d, _e;

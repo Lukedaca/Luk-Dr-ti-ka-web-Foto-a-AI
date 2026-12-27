@@ -4,6 +4,7 @@ import { GhostPilotOverlay, type GhostPilotOverlayOptions } from './GhostPilotOv
 import { GoalWorkflowEngine, type GoalCardPayload, type GoalCardRevisionPatch, type WorkflowOption } from './GoalWorkflowEngine.js';
 import { InPageActionDispatcher } from './InPageActionDispatcher.js';
 import { PendingActionCoordinator } from './PendingActionCoordinator.js';
+import { PageContextSensor, type DeicticResolution, type PageContextSensorOptions } from './PageContextSensor.js';
 import { TurnTakingController, type EndOfUtteranceEvaluation, type InterruptedSpeechState, type TurnTakingDecision } from './TurnTakingController.js';
 import type { FrameMindRequest, FrameMindResponse, ResolvedAction } from './types.js';
 import { type WebMcpRegistrationHandle } from './WebMcpBridge.js';
@@ -17,6 +18,8 @@ export interface AgentRuntimeOptions {
     budgetPresetsKc?: number[];
     overlay?: GhostPilotOverlay | false;
     overlayOptions?: GhostPilotOverlayOptions;
+    contextSensor?: PageContextSensor | false;
+    contextSensorOptions?: PageContextSensorOptions;
     locale?: 'cs' | 'en';
     scope?: Record<string, any>;
     onStopSpeech?: () => void;
@@ -30,6 +33,7 @@ export interface AgentRuntimeTurnResult {
     response?: FrameMindResponse;
     goalCard?: GoalCardPayload;
     resumeText?: string;
+    deictic?: DeicticResolution;
     interrupted: boolean;
     turnDecision: TurnTakingDecision;
 }
@@ -53,6 +57,7 @@ export declare class AgentRuntime {
     readonly turnTaking: TurnTakingController;
     readonly goalWorkflow: GoalWorkflowEngine;
     readonly overlay: GhostPilotOverlay | null;
+    readonly contextSensor: PageContextSensor | null;
     private readonly goalCatalog;
     private readonly budgetPresetsKc;
     private readonly scope;

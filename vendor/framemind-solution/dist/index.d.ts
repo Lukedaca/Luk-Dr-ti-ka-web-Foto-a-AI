@@ -50,5 +50,6 @@ export * from './MultilingualBridge.js';
 export * from './BrowserWebGpuSemanticAdapter.js';
 export * from './LiveKitRealtimeVoiceAdapter.js';
 export * from './GhostPilotOverlay.js';
+export * from './PageContextSensor.js';
 export * from './AgentRuntime.js';
 //# sourceMappingURL=index.d.ts.map

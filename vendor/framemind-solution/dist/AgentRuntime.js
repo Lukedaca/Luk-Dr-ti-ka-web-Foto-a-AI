@@ -2,6 +2,7 @@ import { GhostPilotOverlay, } from './GhostPilotOverlay.js';
 import { GoalWorkflowEngine, isGoalPlanningQuery, } from './GoalWorkflowEngine.js';
 import { InPageActionDispatcher } from './InPageActionDispatcher.js';
 import { PendingActionCoordinator } from './PendingActionCoordinator.js';
+import { PageContextSensor, resolveDeicticReference, } from './PageContextSensor.js';
 import { TurnTakingController, evaluateEndOfUtterance, } from './TurnTakingController.js';
 import { registerFrameMindWebMcpTools, } from './WebMcpBridge.js';
 /**
@@ -12,7 +13,7 @@ import { registerFrameMindWebMcpTools, } from './WebMcpBridge.js';
  */
 export class AgentRuntime {
     constructor(options) {
-        var _a, _b, _c, _d, _e, _f;
+        var _a, _b, _c, _d, _e, _f, _g;
         this.activeGoalCard = null;
         this.webMcpHandle = null;
         this.engine = options.engine;
@@ -44,7 +45,19 @@ export class AgentRuntime {
             };
             this.overlay = new GhostPilotOverlay(overlayOpts);
         }
-        this.turnTaking = (_f = options.turnTaking) !== null && _f !== void 0 ? _f : new TurnTakingController(this.coordinator, () => {
+        if (options.contextSensor === false) {
+            this.contextSensor = null;
+        }
+        else if (options.contextSensor) {
+            this.contextSensor = options.contextSensor;
+        }
+        else {
+            this.contextSensor = new PageContextSensor({
+                ...(this.scope ? { scope: this.scope } : {}),
+                ...((_f = options.contextSensorOptions) !== null && _f !== void 0 ? _f : {}),
+            });
+        }
+        this.turnTaking = (_g = options.turnTaking) !== null && _g !== void 0 ? _g : new TurnTakingController(this.coordinator, () => {
             var _a, _b;
             (_a = this.overlay) === null || _a === void 0 ? void 0 : _a.hideCursor();
             (_b = options.onStopSpeech) === null || _b === void 0 ? void 0 : _b.call(options);
@@ -96,19 +109,24 @@ export class AgentRuntime {
                 turnDecision,
             };
         }
-        if (this.goalCatalog.length > 0 && isGoalPlanningQuery(request.text)) {
+        const deictic = this.contextSensor
+            ? resolveDeicticReference(request.text, this.contextSensor.snapshot())
+            : undefined;
+        const effectiveText = (deictic === null || deictic === void 0 ? void 0 : deictic.resolved) ? deictic.enrichedQuery : request.text;
+        if (this.goalCatalog.length > 0 && isGoalPlanningQuery(effectiveText)) {
             const cardOpts = {
                 locale: this.locale,
                 ...(this.budgetPresetsKc ? { budgetPresetsKc: this.budgetPresetsKc } : {}),
             };
             const goalCard = this.activeGoalCard
-                ? this.goalWorkflow.reviseCard(this.activeGoalCard, { revisionQuery: request.text }, this.goalCatalog, cardOpts)
-                : this.goalWorkflow.buildCardPayload(this.goalWorkflow.planGoal(request.text, this.goalCatalog), this.goalCatalog, cardOpts);
+                ? this.goalWorkflow.reviseCard(this.activeGoalCard, { revisionQuery: effectiveText }, this.goalCatalog, cardOpts)
+                : this.goalWorkflow.buildCardPayload(this.goalWorkflow.planGoal(effectiveText, this.goalCatalog), this.goalCatalog, cardOpts);
             this.activeGoalCard = goalCard;
             (_b = this.onMetric) === null || _b === void 0 ? void 0 : _b.call(this, 'answer_source', 'local');
             return {
                 kind: 'goal-plan',
                 goalCard,
+                ...((deictic === null || deictic === void 0 ? void 0 : deictic.resolved) ? { deictic } : {}),
                 interrupted: turnDecision.interrupted,
                 turnDecision,
             };
@@ -116,6 +134,7 @@ export class AgentRuntime {
         const afterInterrupt = Boolean(request.afterInterrupt || turnDecision.interrupted);
         const response = await this.engine.respond({
             ...request,
+            text: effectiveText,
             ...(afterInterrupt ? { afterInterrupt: true } : {}),
         });
         if (afterInterrupt && response.decisionTrace) {
@@ -127,6 +146,7 @@ export class AgentRuntime {
         return {
             kind: 'answered',
             response,
+            ...((deictic === null || deictic === void 0 ? void 0 : deictic.resolved) ? { deictic } : {}),
             interrupted: turnDecision.interrupted,
             turnDecision,
         };
@@ -211,13 +231,14 @@ export class AgentRuntime {
         (_a = this.overlay) === null || _a === void 0 ? void 0 : _a.hideAll();
     }
     dispose() {
-        var _a, _b;
+        var _a, _b, _c;
         (_a = this.webMcpHandle) === null || _a === void 0 ? void 0 : _a.unregister();
         this.webMcpHandle = null;
         this.turnTaking.finishSpeaking();
         this.coordinator.cancel();
         this.dispatcher.cleanup(this.scope);
         (_b = this.overlay) === null || _b === void 0 ? void 0 : _b.destroy();
+        (_c = this.contextSensor) === null || _c === void 0 ? void 0 : _c.stop();
         this.activeGoalCard = null;
     }
 }

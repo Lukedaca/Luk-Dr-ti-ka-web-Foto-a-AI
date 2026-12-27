@@ -1,4 +1,4 @@
-import type { ResolvedAction } from './types.js';
+import type { ElementFingerprint, ResolvedAction } from './types.js';
 import { ActionTransactionLog, type ActionTransactionRecord } from './ActionTransactionLog.js';
 export interface HighlightOptions {
     pulseClass?: string;
@@ -186,6 +186,8 @@ export interface ActionChainOptions {
 export interface CrossPageActionPayload {
     targetPath?: string;
     action: ResolvedAction;
+    /** Optional bounded multi-step visual mission (max 3 safe visual steps, no PII/forms). */
+    steps?: ResolvedAction[];
     caption?: string;
     createdAt: number;
     ttlMs?: number;
@@ -218,6 +220,14 @@ export declare class InPageActionDispatcher {
     private getWindow;
     private getSessionStorage;
     findTargetElement(target: string | Element, scope?: Record<string, any>): Element | null;
+    /**
+     * Resolves a target element by selector first, then automatically falls back to
+     * self-healing A11y fingerprint lookup (G4) if the host DOM structure drifted.
+     */
+    findTargetWithHealing(target: string | Element, fingerprint?: ElementFingerprint, scope?: Record<string, any>): {
+        element: Element | null;
+        healed: boolean;
+    };
     unfoldAncestors(target: Element | null, scope?: Record<string, any>): UnfoldResult;
     /** Obsah rozbalený kliknutím se může objevit až po překreslení; teprve potom jde k němu posunout. */
     private scrollOnceVisible;
@@ -268,6 +278,13 @@ export declare class InPageActionDispatcher {
     cancelActionChain(scope?: Record<string, any>): void;
     scheduleCrossPageAction(payload: Omit<CrossPageActionPayload, 'createdAt'> & {
         createdAt?: number;
+    }, scope?: Record<string, any>): boolean;
+    /**
+     * Schedules a bounded, allowlisted multi-step visual mission across page navigation (G3).
+     */
+    scheduleCrossPageMission(targetPath: string, steps: ResolvedAction[], options?: {
+        createdAt?: number;
+        ttlMs?: number;
     }, scope?: Record<string, any>): boolean;
     consumeCrossPageAction(currentPathname?: string, scope?: Record<string, any>, now?: number): CrossPageActionPayload | null;
     undoLastAction(): {

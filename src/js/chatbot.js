@@ -12,6 +12,8 @@ import {
   extractProfileSiteLinks,
   InPageActionDispatcher,
   GhostPilotOverlay,
+  PageContextSensor,
+  resolveDeicticReference,
   TurnTakingController,
   registerFrameMindWebMcpTools,
   collectDomInteractiveTargets,
@@ -67,6 +69,8 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         },
       })
     : null;
+  var pageContextSensor = typeof document !== 'undefined' ? new PageContextSensor() : null;
+  if (pageContextSensor) pageContextSensor.start();
   var turnTaking = new TurnTakingController(actionCoordinator, function() {
     if (typeof chatbotStopSpeech === 'function') chatbotStopSpeech();
   });
@@ -3084,9 +3088,14 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       return;
     }
 
+    var deictic = pageContextSensor
+      ? resolveDeicticReference(text, pageContextSensor.snapshot())
+      : null;
+    var effectiveQuery = (deictic && deictic.resolved) ? deictic.enrichedQuery : text;
+
     var engine = chatbotGetLukasEngine();
     engine.respond({
-      text: text,
+      text: effectiveQuery,
       now: new Date(),
       availablePaths: availablePaths,
       history: chatbotState.messages.slice(0, -1).filter(function(m) { return m && m.role === 'user'; }).map(function(m) { return m.content; }),

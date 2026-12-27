@@ -14,6 +14,12 @@ import {
 import { InPageActionDispatcher } from './InPageActionDispatcher.js';
 import { PendingActionCoordinator } from './PendingActionCoordinator.js';
 import {
+  PageContextSensor,
+  resolveDeicticReference,
+  type DeicticResolution,
+  type PageContextSensorOptions,
+} from './PageContextSensor.js';
+import {
   TurnTakingController,
   evaluateEndOfUtterance,
   type EndOfUtteranceEvaluation,
@@ -40,6 +46,8 @@ export interface AgentRuntimeOptions {
   budgetPresetsKc?: number[];
   overlay?: GhostPilotOverlay | false;
   overlayOptions?: GhostPilotOverlayOptions;
+  contextSensor?: PageContextSensor | false;
+  contextSensorOptions?: PageContextSensorOptions;
   locale?: 'cs' | 'en';
   scope?: Record<string, any>;
   onStopSpeech?: () => void;
@@ -55,6 +63,7 @@ export interface AgentRuntimeTurnResult {
   response?: FrameMindResponse;
   goalCard?: GoalCardPayload;
   resumeText?: string;
+  deictic?: DeicticResolution;
   interrupted: boolean;
   turnDecision: TurnTakingDecision;
 }
@@ -80,6 +89,7 @@ export class AgentRuntime {
   readonly turnTaking: TurnTakingController;
   readonly goalWorkflow: GoalWorkflowEngine;
   readonly overlay: GhostPilotOverlay | null;
+  readonly contextSensor: PageContextSensor | null;
 
   private readonly goalCatalog: WorkflowOption[];
   private readonly budgetPresetsKc: number[] | undefined;
@@ -118,6 +128,17 @@ export class AgentRuntime {
         ...(options.overlayOptions ?? {}),
       };
       this.overlay = new GhostPilotOverlay(overlayOpts);
+    }
+
+    if (options.contextSensor === false) {
+      this.contextSensor = null;
+    } else if (options.contextSensor) {
+      this.contextSensor = options.contextSensor;
+    } else {
+      this.contextSensor = new PageContextSensor({
+        ...(this.scope ? { scope: this.scope } : {}),
+        ...(options.contextSensorOptions ?? {}),
+      });
     }
 
     this.turnTaking = options.turnTaking ?? new TurnTakingController(
@@ -182,15 +203,20 @@ export class AgentRuntime {
       };
     }
 
-    if (this.goalCatalog.length > 0 && isGoalPlanningQuery(request.text)) {
+    const deictic = this.contextSensor
+      ? resolveDeicticReference(request.text, this.contextSensor.snapshot())
+      : undefined;
+    const effectiveText = deictic?.resolved ? deictic.enrichedQuery : request.text;
+
+    if (this.goalCatalog.length > 0 && isGoalPlanningQuery(effectiveText)) {
       const cardOpts = {
         locale: this.locale,
         ...(this.budgetPresetsKc ? { budgetPresetsKc: this.budgetPresetsKc } : {}),
       };
       const goalCard = this.activeGoalCard
-        ? this.goalWorkflow.reviseCard(this.activeGoalCard, { revisionQuery: request.text }, this.goalCatalog, cardOpts)
+        ? this.goalWorkflow.reviseCard(this.activeGoalCard, { revisionQuery: effectiveText }, this.goalCatalog, cardOpts)
         : this.goalWorkflow.buildCardPayload(
-            this.goalWorkflow.planGoal(request.text, this.goalCatalog),
+            this.goalWorkflow.planGoal(effectiveText, this.goalCatalog),
             this.goalCatalog,
             cardOpts,
           );
@@ -199,6 +225,7 @@ export class AgentRuntime {
       return {
         kind: 'goal-plan',
         goalCard,
+        ...(deictic?.resolved ? { deictic } : {}),
         interrupted: turnDecision.interrupted,
         turnDecision,
       };
@@ -207,6 +234,7 @@ export class AgentRuntime {
     const afterInterrupt = Boolean(request.afterInterrupt || turnDecision.interrupted);
     const response = await this.engine.respond({
       ...request,
+      text: effectiveText,
       ...(afterInterrupt ? { afterInterrupt: true } : {}),
     });
 
@@ -220,6 +248,7 @@ export class AgentRuntime {
     return {
       kind: 'answered',
       response,
+      ...(deictic?.resolved ? { deictic } : {}),
       interrupted: turnDecision.interrupted,
       turnDecision,
     };
@@ -319,6 +348,7 @@ export class AgentRuntime {
     this.coordinator.cancel();
     this.dispatcher.cleanup(this.scope);
     this.overlay?.destroy();
+    this.contextSensor?.stop();
     this.activeGoalCard = null;
   }
 }

@@ -153,12 +153,21 @@ export type ActionTool =
   | 'compare_services'
   | string;
 
+export interface ElementFingerprint {
+  role: string;
+  tag: string;
+  accessibleName: string;
+  sectionHeading?: string;
+  inputType?: string;
+}
+
 export interface InteractiveTarget {
   id: string;
   label: string;
   selector: string;
   kind: 'section' | 'tab' | 'accordion' | 'button' | 'field';
   tool: ActionTool;
+  fingerprint?: ElementFingerprint;
 }
 
 export interface ActionDefinition {
