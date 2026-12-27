@@ -1,4 +1,5 @@
 import type { FrameMindEngine } from './FrameMindEngine.js';
+import { type WorkflowOption } from './GoalWorkflowEngine.js';
 import type { InPageActionDispatcher } from './InPageActionDispatcher.js';
 export interface WebMcpToolDescriptor {
     name: string;
@@ -29,6 +30,9 @@ export declare function discoverWebMcpTools(scope?: Record<string, any>): WebMcp
 export declare function registerFrameMindWebMcpTools(options: {
     engine: Pick<FrameMindEngine, 'respond'>;
     dispatcher?: Pick<InPageActionDispatcher, 'highlightTextRange' | 'compareElements'>;
+    goalCatalog?: WorkflowOption[];
+    budgetPresetsKc?: number[];
+    locale?: 'cs' | 'en';
     scope?: Record<string, any>;
     prefix?: string;
 }): WebMcpRegistrationHandle;

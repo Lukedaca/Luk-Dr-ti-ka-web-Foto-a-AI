@@ -4,6 +4,7 @@ import { GhostPilotOverlay, type GhostPilotOverlayOptions } from './GhostPilotOv
 import { GoalWorkflowEngine, type GoalCardPayload, type GoalCardRevisionPatch, type WorkflowOption } from './GoalWorkflowEngine.js';
 import { InPageActionDispatcher } from './InPageActionDispatcher.js';
 import { PendingActionCoordinator } from './PendingActionCoordinator.js';
+import { type FactDriftResult } from './LiveDomKnowledgeSync.js';
 import { PageContextSensor, type DeicticResolution, type PageContextSensorOptions } from './PageContextSensor.js';
 import { TurnTakingController, type EndOfUtteranceEvaluation, type InterruptedSpeechState, type TurnTakingDecision } from './TurnTakingController.js';
 import type { FrameMindRequest, FrameMindResponse, ResolvedAction } from './types.js';
@@ -34,6 +35,7 @@ export interface AgentRuntimeTurnResult {
     goalCard?: GoalCardPayload;
     resumeText?: string;
     deictic?: DeicticResolution;
+    driftCheck?: FactDriftResult;
     interrupted: boolean;
     turnDecision: TurnTakingDecision;
 }

@@ -1,3 +1,5 @@
+import { GoalWorkflowEngine } from './GoalWorkflowEngine.js';
+import { collectDomInteractiveTargets } from './SiteNavigation.js';
 function resolveModelContext(scope = globalThis) {
     var _a, _b;
     const navCtx = (_a = scope === null || scope === void 0 ? void 0 : scope.navigator) === null || _a === void 0 ? void 0 : _a.modelContext;
@@ -94,6 +96,52 @@ export function registerFrameMindWebMcpTools(options) {
                     return { ok: false };
                 const handle = dispatcher.compareElements(targets, {}, options.scope);
                 return { ok: handle.items.length >= 2, count: handle.items.length };
+            },
+        }, {
+            name: `${prefix}_list_targets`,
+            description: 'List safe, non-destructive interactive sections, tabs, accordions, buttons, and writable fields on the current page.',
+            inputSchema: { type: 'object', properties: {} },
+            execute: () => {
+                var _a, _b, _c, _d, _e;
+                const doc = (_e = (_b = (_a = options.scope) === null || _a === void 0 ? void 0 : _a.document) !== null && _b !== void 0 ? _b : (_d = (_c = options.scope) === null || _c === void 0 ? void 0 : _c.window) === null || _d === void 0 ? void 0 : _d.document) !== null && _e !== void 0 ? _e : (typeof document !== 'undefined' ? document : null);
+                const targets = collectDomInteractiveTargets(doc, { maxTargets: 60 }).map((t) => {
+                    var _a;
+                    return ({
+                        id: t.id,
+                        label: t.label,
+                        kind: t.kind,
+                        tool: t.tool,
+                        selector: t.selector,
+                        ...(((_a = t.fingerprint) === null || _a === void 0 ? void 0 : _a.sectionHeading) ? { sectionHeading: t.fingerprint.sectionHeading } : {}),
+                    });
+                });
+                return { ok: true, count: targets.length, targets };
+            },
+        });
+    }
+    if (Array.isArray(options.goalCatalog) && options.goalCatalog.length > 0) {
+        const catalog = [...options.goalCatalog];
+        const planner = new GoalWorkflowEngine();
+        tools.push({
+            name: `${prefix}_plan_options`,
+            description: 'Deterministically filter and explain verified service/product plans by budget and feature constraints (0 cloud tokens).',
+            inputSchema: {
+                type: 'object',
+                properties: { query: { type: 'string', maxLength: 300 } },
+                required: ['query'],
+            },
+            execute: (args) => {
+                const query = typeof (args === null || args === void 0 ? void 0 : args.query) === 'string' ? args.query.slice(0, 300) : '';
+                if (!query.trim())
+                    return { ok: false, reason: 'empty_query' };
+                const plan = planner.planGoal(query, catalog);
+                return {
+                    ok: true,
+                    summaryText: plan.summaryText,
+                    matched: plan.matched.map((m) => ({ id: m.id, label: m.label, priceKc: m.priceKc, category: m.category })),
+                    excluded: plan.excluded.map((e) => ({ id: e.option.id, label: e.option.label, reasons: e.reasons })),
+                    constraints: plan.constraints,
+                };
             },
         });
     }

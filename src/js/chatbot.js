@@ -14,6 +14,7 @@ import {
   GhostPilotOverlay,
   PageContextSensor,
   resolveDeicticReference,
+  verifyAnswerAgainstLiveDom,
   TurnTakingController,
   registerFrameMindWebMcpTools,
   collectDomInteractiveTargets,
@@ -3103,6 +3104,11 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       if (turnId !== chatbotTurn) return;
       if (localResult && localResult.reason === 'known') {
         var replyText = localResult.text;
+        var driftCheck = verifyAnswerAgainstLiveDom(replyText, { locale: chatbotLanguage() === 'en' ? 'en' : 'cs' });
+        if (driftCheck && driftCheck.status === 'drifted' && driftCheck.disclaimerText) {
+          replyText = replyText + ' ' + driftCheck.disclaimerText;
+          chatbotTrack('fact_drift_detected', driftCheck.kind || 'price');
+        }
         var replyActions = chatbotLiveActions(text, localResult.actions || []);
         var replySuggestions = localResult.suggestions && localResult.suggestions.length ? localResult.suggestions : undefined;
 

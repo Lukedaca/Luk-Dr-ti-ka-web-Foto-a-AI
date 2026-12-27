@@ -1,5 +1,7 @@
 import type { FrameMindEngine } from './FrameMindEngine.js';
+import { GoalWorkflowEngine, type WorkflowOption } from './GoalWorkflowEngine.js';
 import type { InPageActionDispatcher } from './InPageActionDispatcher.js';
+import { collectDomInteractiveTargets } from './SiteNavigation.js';
 
 export interface WebMcpToolDescriptor {
   name: string;
@@ -55,6 +57,9 @@ export function discoverWebMcpTools(scope?: Record<string, any>): WebMcpToolDesc
 export function registerFrameMindWebMcpTools(options: {
   engine: Pick<FrameMindEngine, 'respond'>;
   dispatcher?: Pick<InPageActionDispatcher, 'highlightTextRange' | 'compareElements'>;
+  goalCatalog?: WorkflowOption[];
+  budgetPresetsKc?: number[];
+  locale?: 'cs' | 'en';
   scope?: Record<string, any>;
   prefix?: string;
 }): WebMcpRegistrationHandle {
@@ -125,7 +130,50 @@ export function registerFrameMindWebMcpTools(options: {
           return { ok: handle.items.length >= 2, count: handle.items.length };
         },
       },
+      {
+        name: `${prefix}_list_targets`,
+        description: 'List safe, non-destructive interactive sections, tabs, accordions, buttons, and writable fields on the current page.',
+        inputSchema: { type: 'object', properties: {} },
+        execute: () => {
+          const doc = options.scope?.document ?? options.scope?.window?.document ?? (typeof document !== 'undefined' ? document : null);
+          const targets = collectDomInteractiveTargets(doc, { maxTargets: 60 }).map((t) => ({
+            id: t.id,
+            label: t.label,
+            kind: t.kind,
+            tool: t.tool,
+            selector: t.selector,
+            ...(t.fingerprint?.sectionHeading ? { sectionHeading: t.fingerprint.sectionHeading } : {}),
+          }));
+          return { ok: true, count: targets.length, targets };
+        },
+      },
     );
+  }
+
+  if (Array.isArray(options.goalCatalog) && options.goalCatalog.length > 0) {
+    const catalog = [...options.goalCatalog];
+    const planner = new GoalWorkflowEngine();
+    tools.push({
+      name: `${prefix}_plan_options`,
+      description: 'Deterministically filter and explain verified service/product plans by budget and feature constraints (0 cloud tokens).',
+      inputSchema: {
+        type: 'object',
+        properties: { query: { type: 'string', maxLength: 300 } },
+        required: ['query'],
+      },
+      execute: (args) => {
+        const query = typeof args?.query === 'string' ? args.query.slice(0, 300) : '';
+        if (!query.trim()) return { ok: false, reason: 'empty_query' };
+        const plan = planner.planGoal(query, catalog);
+        return {
+          ok: true,
+          summaryText: plan.summaryText,
+          matched: plan.matched.map((m) => ({ id: m.id, label: m.label, priceKc: m.priceKc, category: m.category })),
+          excluded: plan.excluded.map((e) => ({ id: e.option.id, label: e.option.label, reasons: e.reasons })),
+          constraints: plan.constraints,
+        };
+      },
+    });
   }
 
   for (const tool of tools) {

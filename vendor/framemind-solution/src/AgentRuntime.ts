@@ -14,6 +14,10 @@ import {
 import { InPageActionDispatcher } from './InPageActionDispatcher.js';
 import { PendingActionCoordinator } from './PendingActionCoordinator.js';
 import {
+  verifyAnswerAgainstLiveDom,
+  type FactDriftResult,
+} from './LiveDomKnowledgeSync.js';
+import {
   PageContextSensor,
   resolveDeicticReference,
   type DeicticResolution,
@@ -64,6 +68,7 @@ export interface AgentRuntimeTurnResult {
   goalCard?: GoalCardPayload;
   resumeText?: string;
   deictic?: DeicticResolution;
+  driftCheck?: FactDriftResult;
   interrupted: boolean;
   turnDecision: TurnTakingDecision;
 }
@@ -222,6 +227,7 @@ export class AgentRuntime {
           );
       this.activeGoalCard = goalCard;
       this.onMetric?.('answer_source', 'local');
+      this.onMetric?.('goal_planned');
       return {
         kind: 'goal-plan',
         goalCard,
@@ -245,10 +251,24 @@ export class AgentRuntime {
       };
     }
 
+    let driftCheck: FactDriftResult | undefined;
+    if (response.reason === 'known' && response.local && response.text) {
+      driftCheck = verifyAnswerAgainstLiveDom(
+        response.text,
+        { locale: this.locale },
+        this.scope,
+      );
+      if (driftCheck.status === 'drifted' && driftCheck.disclaimerText) {
+        response.text = `${response.text} ${driftCheck.disclaimerText}`.trim();
+        this.onMetric?.('fact_drift_detected', driftCheck.kind ?? 'price');
+      }
+    }
+
     return {
       kind: 'answered',
       response,
       ...(deictic?.resolved ? { deictic } : {}),
+      ...(driftCheck && driftCheck.status !== 'not-on-page' ? { driftCheck } : {}),
       interrupted: turnDecision.interrupted,
       turnDecision,
     };
@@ -327,6 +347,9 @@ export class AgentRuntime {
     this.webMcpHandle = registerFrameMindWebMcpTools({
       engine: this.engine,
       dispatcher: this.dispatcher,
+      locale: this.locale,
+      ...(this.goalCatalog.length > 0 ? { goalCatalog: this.goalCatalog } : {}),
+      ...(this.budgetPresetsKc ? { budgetPresetsKc: this.budgetPresetsKc } : {}),
       ...(this.scope ? { scope: this.scope } : {}),
       ...(prefix ? { prefix } : {}),
     });

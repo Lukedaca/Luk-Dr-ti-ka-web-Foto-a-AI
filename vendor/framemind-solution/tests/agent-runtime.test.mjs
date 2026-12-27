@@ -113,7 +113,10 @@ test('AgentRuntime generates deterministic GoalCardPayload and revises with 1-cl
   assert.equal(turn.goalCard.excluded[0].option.id, 'agent-custom');
   assert.equal(turn.goalCard.actions.some((a) => a.kind === 'compare'), true);
   assert.equal(turn.goalCard.actions.some((a) => a.kind === 'prefill'), true);
-  assert.deepEqual(metrics, [{ type: 'answer_source', name: 'local' }]);
+  assert.deepEqual(metrics, [
+    { type: 'answer_source', name: 'local' },
+    { type: 'goal_planned', name: undefined },
+  ]);
 
   // 1-click toggle "voice" narrows to Voice & Actions and reports removed delta
   const withVoice = runtime.reviseGoalCard({ toggleFeature: 'voice' });

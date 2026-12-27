@@ -2,6 +2,7 @@ import { GhostPilotOverlay, } from './GhostPilotOverlay.js';
 import { GoalWorkflowEngine, isGoalPlanningQuery, } from './GoalWorkflowEngine.js';
 import { InPageActionDispatcher } from './InPageActionDispatcher.js';
 import { PendingActionCoordinator } from './PendingActionCoordinator.js';
+import { verifyAnswerAgainstLiveDom, } from './LiveDomKnowledgeSync.js';
 import { PageContextSensor, resolveDeicticReference, } from './PageContextSensor.js';
 import { TurnTakingController, evaluateEndOfUtterance, } from './TurnTakingController.js';
 import { registerFrameMindWebMcpTools, } from './WebMcpBridge.js';
@@ -92,7 +93,7 @@ export class AgentRuntime {
         return this.turnTaking.interruptNow(nowMs);
     }
     async handleTurn(request) {
-        var _a, _b;
+        var _a, _b, _c, _d, _e;
         const turnDecision = this.turnTaking.handleUserUtterance(request.text, (_a = request.nowMs) !== null && _a !== void 0 ? _a : Date.now());
         if (turnDecision.action === 'ignore-backchannel') {
             return {
@@ -123,6 +124,7 @@ export class AgentRuntime {
                 : this.goalWorkflow.buildCardPayload(this.goalWorkflow.planGoal(effectiveText, this.goalCatalog), this.goalCatalog, cardOpts);
             this.activeGoalCard = goalCard;
             (_b = this.onMetric) === null || _b === void 0 ? void 0 : _b.call(this, 'answer_source', 'local');
+            (_c = this.onMetric) === null || _c === void 0 ? void 0 : _c.call(this, 'goal_planned');
             return {
                 kind: 'goal-plan',
                 goalCard,
@@ -143,10 +145,19 @@ export class AgentRuntime {
                 interrupted: true,
             };
         }
+        let driftCheck;
+        if (response.reason === 'known' && response.local && response.text) {
+            driftCheck = verifyAnswerAgainstLiveDom(response.text, { locale: this.locale }, this.scope);
+            if (driftCheck.status === 'drifted' && driftCheck.disclaimerText) {
+                response.text = `${response.text} ${driftCheck.disclaimerText}`.trim();
+                (_d = this.onMetric) === null || _d === void 0 ? void 0 : _d.call(this, 'fact_drift_detected', (_e = driftCheck.kind) !== null && _e !== void 0 ? _e : 'price');
+            }
+        }
         return {
             kind: 'answered',
             response,
             ...((deictic === null || deictic === void 0 ? void 0 : deictic.resolved) ? { deictic } : {}),
+            ...(driftCheck && driftCheck.status !== 'not-on-page' ? { driftCheck } : {}),
             interrupted: turnDecision.interrupted,
             turnDecision,
         };
@@ -217,6 +228,9 @@ export class AgentRuntime {
         this.webMcpHandle = registerFrameMindWebMcpTools({
             engine: this.engine,
             dispatcher: this.dispatcher,
+            locale: this.locale,
+            ...(this.goalCatalog.length > 0 ? { goalCatalog: this.goalCatalog } : {}),
+            ...(this.budgetPresetsKc ? { budgetPresetsKc: this.budgetPresetsKc } : {}),
             ...(this.scope ? { scope: this.scope } : {}),
             ...(prefix ? { prefix } : {}),
         });
