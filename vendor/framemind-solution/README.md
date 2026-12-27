@@ -1,6 +1,24 @@
-# FrameMind Solution 4.1.0
+# FrameMind Solution 5.0.1
 
 FrameMind Solution is a provider-independent orchestration, knowledge and privacy layer. It is not a foundation model or LLM.
+
+Version 5.0.1 hardens `LiveDomKnowledgeSync` price extraction so adjacent DOM elements are never concatenated into false amounts and unrelated containers sharing a single generic word do not trigger false drift warnings.
+
+Version 5.0.0 introduces Live Fact Drift Guard, extended WebMCP tools, B2B ROI telemetry aggregation, and automated readiness audits:
+- **Live Fact Drift Guard (`LiveDomKnowledgeSync`)**: Extracts verified price, time, and contact anchors from the live DOM (`extractFactAnchors`), verifies composed answers against live page facts (`verifyAnswerAgainstLiveDom`), and flags drift between cached snapshots and the live page (`auditSnapshotAgainstDom`).
+- **Extended WebMCP Bridge (`WebMcpBridge`)**: Exposes `${prefix}_list_targets` and `${prefix}_plan_options` when `dispatcher` or `goalCatalog` are supplied, enabling structured browser-agent interoperability under existing `DataPolicy` gates.
+- **B2B ROI Metrics (`AgentMetrics`)**: Extends the bounded PII-free metric vocabulary with `fact_drift_detected`, `mission_completed`, `goal_planned`, `dom_action:undo`, and `dom_action:self_healed`, plus `summarizeRoiMetrics()` for local zero-token coverage and automation ROI summaries.
+- **Fleet Readiness Report (`scripts/readiness-report.mjs`)**: Generates `output/readiness-report.md` and `.json` (`npm run report:readiness`) auditing core sync status and deployment parity across consumer repositories.
+
+Version 4.3.0 introduces local viewport/selection awareness, safe cross-page missions, and self-healing DOM target resolution:
+- **Local Viewport & Selection Sensor (`PageContextSensor`)**: PII-free local observer of visible headings, active tabs/sections, and bounded user text selection, resolving Czech/English deictic references (`resolveDeicticReference`) such as *"tady to"* or *"tato cena"* without sending page dumps to external APIs.
+- **Cross-Page Mission Recipe (`InPageActionDispatcher.scheduleCrossPageMission`)**: Queues up to 3 allowlisted visual steps (`highlight_element`, `compare_elements`, `switch_tab`, `open_accordion`) across page transitions via `sessionStorage` with a 15 s TTL and strict origin checks (no form writes or PII).
+- **Self-Healing A11y DOM Graph (`SiteNavigation`, `InPageActionDispatcher.findTargetWithHealing`)**: Indexes accessible roles, landmarks, text hashes, and safe writable inputs (`ElementFingerprint`, `canWriteField`) so GhostPilot automatically recovers targets when CSS selectors or DOM wrappers change.
+
+Version 4.2.0 unifies GhostPilot 4.0 orchestration, isolated Shadow-DOM visual guidance, and interactive goal planning:
+- **Unified Agent Runtime (`AgentRuntime`, `createAgentRuntime`)**: Single orchestration layer coordinating local engine, action dispatcher, overlay HUD, and context sensor.
+- **Shadow-DOM GhostPilot 4.0 Overlay (`GhostPilotOverlay`)**: Zero-dependency isolated HUD with Spotlight Curtain, minimum-jerk homing cursor with spectral trail, and Live Mission Bar offering one-click **Undo** and **Takeover** controls.
+- **Interactive Goal Planning (`GoalWorkflowEngine`)**: Adds `isGoalPlanningQuery`, `buildCardPayload`, and `reviseCard` with live constraint chip updates and strict `excludedFeatures` filtering.
 
 Version 4.1.0 makes GhostPilot reliable on real pages (verified on a real DOM with React 18, `tests-dom/`):
 - **Waits for the page (`clickElementAsync`, `dispatchActionAsync`, `runActionChain`)**: React, Vue and animated controls update their state after the click event. The asynchronous methods wait up to 800 ms for the observable state before reporting failure. The synchronous `clickElement` still checks immediately and is only suitable for pages that update synchronously.

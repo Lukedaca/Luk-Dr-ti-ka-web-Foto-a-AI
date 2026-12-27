@@ -88,12 +88,24 @@ function isVisibleElement(el, win) {
         return false;
     return true;
 }
+/**
+ * Text of an element with a space between neighbouring nodes. Plain textContent glues
+ * "Firemní web" and "34 900 Kč" into "Firemní web34 900 Kč", which then reads as 900 Kč.
+ */
+function readableText(node) {
+    var _a, _b, _c;
+    if (node.nodeType === 3)
+        return (_a = node.nodeValue) !== null && _a !== void 0 ? _a : '';
+    if (node.nodeType !== 1 || ((_c = (_b = node).matches) === null || _c === void 0 ? void 0 : _c.call(_b, SKIP_SYNC_SELECTOR)))
+        return '';
+    return Array.from(node.childNodes).map(readableText).join(' ');
+}
 function containerHeading(el) {
     var _a;
     const h = typeof el.querySelector === 'function'
         ? el.querySelector('h1, h2, h3, h4, summary, th, strong')
         : null;
-    return String((h === null || h === void 0 ? void 0 : h.textContent) || ((_a = el.getAttribute) === null || _a === void 0 ? void 0 : _a.call(el, 'aria-label')) || '')
+    return String((h && readableText(h)) || ((_a = el.getAttribute) === null || _a === void 0 ? void 0 : _a.call(el, 'aria-label')) || '')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 80);
@@ -131,7 +143,7 @@ export function verifyAnswerAgainstLiveDom(answerText, options = {}, scope = glo
     });
     const candidates = [];
     for (const el of leafContainers) {
-        const text = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+        const text = readableText(el).replace(/\s+/g, ' ').trim();
         if (!text)
             continue;
         const domAnchors = extractFactAnchors(text);
@@ -148,7 +160,9 @@ export function verifyAnswerAgainstLiveDom(answerText, options = {}, scope = glo
             if (headingWords.has(w))
                 headingOverlap += 1;
         }
-        if (overlap >= minOverlap && (headingWords.size === 0 || headingOverlap >= 1)) {
+        // The container must be about the same thing as the answer: a single shared word also links
+        // an unrelated FAQ entry or a neighbouring product, so every heading word has to be covered.
+        if (overlap >= minOverlap && headingWords.size > 0 && headingOverlap === headingWords.size) {
             candidates.push({ el, heading, overlap, headingOverlap, anchors: domAnchors });
         }
     }
@@ -189,13 +203,23 @@ export function verifyAnswerAgainstLiveDom(answerText, options = {}, scope = glo
             ...(best.heading ? { containerLabel: best.heading } : {}),
         };
     }
+    // The stated figure is still published elsewhere on the page, so this container is about another
+    // figure and the answer is not outdated.
+    const onPage = new Set(extractFactAnchors(readableText(root)).map((a) => `${a.kind}:${a.normalized}`));
+    if (answerAnchors.some((a) => a.kind === primaryAnchor.kind && onPage.has(`${a.kind}:${a.normalized}`))) {
+        return {
+            status: 'verified',
+            kind: primaryAnchor.kind,
+            snapshotValue: primaryAnchor.raw,
+            liveValue: primaryAnchor.raw,
+        };
+    }
     // Confirmed drift: same entity card on page now shows a different figure of the same kind
     const livePrimary = sameKindLive[0];
     const isEn = options.locale === 'en';
-    const labelPart = best.heading ? ` (${best.heading})` : '';
     const disclaimerText = isEn
-        ? `Note: The live page${labelPart} currently shows ${livePrimary.raw} instead of ${primaryAnchor.raw} from the stored snapshot. Please follow the current value on the page.`
-        : `Upozornění: Na živé stránce${labelPart} je aktuálně uvedeno ${livePrimary.raw} místo ${primaryAnchor.raw} ze snapshotu. Řiďte se prosím aktuálním údajem na stránce.`;
+        ? `Note: this page now shows ${livePrimary.raw} for ${best.heading}, while my stored data says ${primaryAnchor.raw}. The figure on the page applies.`
+        : `Upozornění: na této stránce je teď u položky ${best.heading} uvedeno ${livePrimary.raw}, v mých uložených údajích je ${primaryAnchor.raw}. Platí údaj na stránce.`;
     return {
         status: 'drifted',
         kind: primaryAnchor.kind,
