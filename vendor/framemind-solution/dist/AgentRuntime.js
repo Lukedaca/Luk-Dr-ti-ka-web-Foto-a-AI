@@ -1,0 +1,227 @@
+import { GhostPilotOverlay, } from './GhostPilotOverlay.js';
+import { GoalWorkflowEngine, isGoalPlanningQuery, } from './GoalWorkflowEngine.js';
+import { InPageActionDispatcher } from './InPageActionDispatcher.js';
+import { PendingActionCoordinator } from './PendingActionCoordinator.js';
+import { TurnTakingController, evaluateEndOfUtterance, } from './TurnTakingController.js';
+import { registerFrameMindWebMcpTools, } from './WebMcpBridge.js';
+/**
+ * Unified FrameMind 4.2 runtime orchestrator.
+ * Connects FrameMindEngine, GoalWorkflowEngine, InPageActionDispatcher,
+ * PendingActionCoordinator, TurnTakingController, GhostPilotOverlay, and WebMCP
+ * behind a single lifecycle facade shared across all deployments.
+ */
+export class AgentRuntime {
+    constructor(options) {
+        var _a, _b, _c, _d, _e, _f;
+        this.activeGoalCard = null;
+        this.webMcpHandle = null;
+        this.engine = options.engine;
+        this.locale = (_a = options.locale) !== null && _a !== void 0 ? _a : 'cs';
+        this.scope = options.scope;
+        this.onMetric = options.onMetric;
+        this.goalCatalog = options.goalCatalog ? [...options.goalCatalog] : [];
+        this.budgetPresetsKc = options.budgetPresetsKc ? [...options.budgetPresetsKc] : undefined;
+        this.dispatcher = (_b = options.dispatcher) !== null && _b !== void 0 ? _b : new InPageActionDispatcher();
+        this.coordinator = (_c = options.coordinator) !== null && _c !== void 0 ? _c : new PendingActionCoordinator();
+        this.goalWorkflow = (_d = options.goalWorkflow) !== null && _d !== void 0 ? _d : new GoalWorkflowEngine();
+        if (options.overlay === false) {
+            this.overlay = null;
+        }
+        else if (options.overlay) {
+            this.overlay = options.overlay;
+        }
+        else {
+            const overlayOpts = {
+                locale: this.locale,
+                onUndo: () => { void this.undoLastAction(); },
+                onTakeover: () => {
+                    this.coordinator.cancel();
+                    this.dispatcher.cancelActionChain(this.scope);
+                    this.turnTaking.interruptNow();
+                },
+                ...(this.scope ? { scope: this.scope } : {}),
+                ...((_e = options.overlayOptions) !== null && _e !== void 0 ? _e : {}),
+            };
+            this.overlay = new GhostPilotOverlay(overlayOpts);
+        }
+        this.turnTaking = (_f = options.turnTaking) !== null && _f !== void 0 ? _f : new TurnTakingController(this.coordinator, () => {
+            var _a, _b;
+            (_a = this.overlay) === null || _a === void 0 ? void 0 : _a.hideCursor();
+            (_b = options.onStopSpeech) === null || _b === void 0 ? void 0 : _b.call(options);
+        });
+    }
+    setLocale(locale) {
+        var _a;
+        this.locale = locale;
+        (_a = this.overlay) === null || _a === void 0 ? void 0 : _a.setLocale(locale);
+    }
+    getActiveGoalCard() {
+        return this.activeGoalCard;
+    }
+    evaluateUserPause(transcript, recentPauseMs) {
+        return evaluateEndOfUtterance(transcript, recentPauseMs);
+    }
+    beginSpeech(sentences) {
+        this.turnTaking.startSpeaking(sentences);
+        this.coordinator.notifySpeakStart();
+    }
+    notifySentenceSpoken(index) {
+        this.turnTaking.markSentenceSpoken(index);
+        this.coordinator.notifyCuePoint(index);
+    }
+    finishSpeech() {
+        this.turnTaking.finishSpeaking();
+        this.coordinator.notifySpeakEnd();
+    }
+    interruptSpeech(nowMs = Date.now()) {
+        var _a;
+        (_a = this.overlay) === null || _a === void 0 ? void 0 : _a.hideAll();
+        return this.turnTaking.interruptNow(nowMs);
+    }
+    async handleTurn(request) {
+        var _a, _b;
+        const turnDecision = this.turnTaking.handleUserUtterance(request.text, (_a = request.nowMs) !== null && _a !== void 0 ? _a : Date.now());
+        if (turnDecision.action === 'ignore-backchannel') {
+            return {
+                kind: 'ignored-backchannel',
+                interrupted: false,
+                turnDecision,
+            };
+        }
+        if (turnDecision.action === 'resume-previous' && turnDecision.resumeText) {
+            return {
+                kind: 'resume-speech',
+                resumeText: turnDecision.resumeText,
+                interrupted: false,
+                turnDecision,
+            };
+        }
+        if (this.goalCatalog.length > 0 && isGoalPlanningQuery(request.text)) {
+            const cardOpts = {
+                locale: this.locale,
+                ...(this.budgetPresetsKc ? { budgetPresetsKc: this.budgetPresetsKc } : {}),
+            };
+            const goalCard = this.activeGoalCard
+                ? this.goalWorkflow.reviseCard(this.activeGoalCard, { revisionQuery: request.text }, this.goalCatalog, cardOpts)
+                : this.goalWorkflow.buildCardPayload(this.goalWorkflow.planGoal(request.text, this.goalCatalog), this.goalCatalog, cardOpts);
+            this.activeGoalCard = goalCard;
+            (_b = this.onMetric) === null || _b === void 0 ? void 0 : _b.call(this, 'answer_source', 'local');
+            return {
+                kind: 'goal-plan',
+                goalCard,
+                interrupted: turnDecision.interrupted,
+                turnDecision,
+            };
+        }
+        const afterInterrupt = Boolean(request.afterInterrupt || turnDecision.interrupted);
+        const response = await this.engine.respond({
+            ...request,
+            ...(afterInterrupt ? { afterInterrupt: true } : {}),
+        });
+        if (afterInterrupt && response.decisionTrace) {
+            response.decisionTrace = {
+                ...response.decisionTrace,
+                interrupted: true,
+            };
+        }
+        return {
+            kind: 'answered',
+            response,
+            interrupted: turnDecision.interrupted,
+            turnDecision,
+        };
+    }
+    reviseGoalCard(patch) {
+        if (!this.activeGoalCard || this.goalCatalog.length === 0)
+            return null;
+        const cardOpts = {
+            locale: this.locale,
+            ...(this.budgetPresetsKc ? { budgetPresetsKc: this.budgetPresetsKc } : {}),
+        };
+        this.activeGoalCard = this.goalWorkflow.reviseCard(this.activeGoalCard, patch, this.goalCatalog, cardOpts);
+        return this.activeGoalCard;
+    }
+    async executeOverlayAction(action, options = {}) {
+        var _a, _b;
+        const scope = (_a = options.scope) !== null && _a !== void 0 ? _a : this.scope;
+        const target = this.dispatcher.resolveActionTarget(action, scope);
+        if (target && this.overlay) {
+            this.overlay.moveToElement(this.dispatcher, target, { scroll: false, autoUnfold: false });
+        }
+        const ok = await this.dispatcher.dispatchActionAsync(action, scope);
+        if (ok && this.overlay) {
+            const liveTarget = target && target.isConnected !== false
+                ? target
+                : this.dispatcher.resolveActionTarget(action, scope);
+            if (liveTarget) {
+                this.overlay.showSpotlight(liveTarget, {
+                    durationMs: (_b = options.spotlightDurationMs) !== null && _b !== void 0 ? _b : 4200,
+                    ...(options.label ? { label: options.label } : {}),
+                });
+            }
+            if (options.label) {
+                this.overlay.showMission({
+                    label: options.label,
+                    canUndo: this.dispatcher.canUndo(),
+                    ...(options.stepIndex !== undefined ? { stepIndex: options.stepIndex } : {}),
+                    ...(options.totalSteps !== undefined ? { totalSteps: options.totalSteps } : {}),
+                });
+            }
+        }
+        return ok;
+    }
+    async undoLastAction() {
+        var _a;
+        const res = await this.dispatcher.undoLastActionAsync();
+        if (res.undone) {
+            (_a = this.onMetric) === null || _a === void 0 ? void 0 : _a.call(this, 'dom_action', 'undo');
+            if (this.overlay) {
+                if (this.dispatcher.canUndo()) {
+                    this.overlay.showMission({
+                        label: this.locale === 'en' ? 'Last action undone' : 'Poslední akce vrácena',
+                        canUndo: true,
+                        autoHideMs: 3200,
+                    });
+                }
+                else {
+                    this.overlay.clearMission();
+                    this.overlay.clearSpotlight();
+                }
+            }
+        }
+        return res;
+    }
+    registerWebMcp(prefix) {
+        var _a;
+        (_a = this.webMcpHandle) === null || _a === void 0 ? void 0 : _a.unregister();
+        this.webMcpHandle = registerFrameMindWebMcpTools({
+            engine: this.engine,
+            dispatcher: this.dispatcher,
+            ...(this.scope ? { scope: this.scope } : {}),
+            ...(prefix ? { prefix } : {}),
+        });
+        return this.webMcpHandle;
+    }
+    reset(sessionId) {
+        var _a;
+        this.engine.reset(sessionId);
+        this.activeGoalCard = null;
+        this.turnTaking.finishSpeaking();
+        this.coordinator.cancel();
+        (_a = this.overlay) === null || _a === void 0 ? void 0 : _a.hideAll();
+    }
+    dispose() {
+        var _a, _b;
+        (_a = this.webMcpHandle) === null || _a === void 0 ? void 0 : _a.unregister();
+        this.webMcpHandle = null;
+        this.turnTaking.finishSpeaking();
+        this.coordinator.cancel();
+        this.dispatcher.cleanup(this.scope);
+        (_b = this.overlay) === null || _b === void 0 ? void 0 : _b.destroy();
+        this.activeGoalCard = null;
+    }
+}
+export function createAgentRuntime(options) {
+    return new AgentRuntime(options);
+}
+//# sourceMappingURL=AgentRuntime.js.map

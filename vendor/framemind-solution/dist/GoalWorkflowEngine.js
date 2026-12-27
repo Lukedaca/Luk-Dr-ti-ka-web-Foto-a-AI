@@ -1,11 +1,35 @@
 import { normalizeText } from './text.js';
 const FEATURE_PATTERNS = [
-    { feature: 'voice', labelCs: 'hlasový výstup', pattern: /\b(?:hlas\w*|voice|mluv\w*|audio)\b/ },
-    { feature: 'calendar', labelCs: 'kalendář / rezervace', pattern: /\b(?:kalendar\w*|rezervac\w*|schuzk\w*|booking)\b/ },
-    { feature: 'crm', labelCs: 'CRM / automatizace', pattern: /\b(?:crm|automatiz\w*|integrac\w*|webhook\w*)\b/ },
-    { feature: 'actions', labelCs: 'ovládání stránky', pattern: /\b(?:akc\w*|ovlad\w*|actions|navigac\w*)\b/ },
-    { feature: 'live_data', labelCs: 'živá data', pattern: /\b(?:ziv\w*\s+dat\w*|scrape|rozpis\w*|tabulk\w*)\b/ },
+    { feature: 'voice', labelCs: 'Hlasový výstup', labelEn: 'Voice output', pattern: /\b(?:hlas\w*|voice|mluv\w*|audio)\b/ },
+    { feature: 'calendar', labelCs: 'Kalendář / rezervace', labelEn: 'Calendar / booking', pattern: /\b(?:kalendar\w*|rezervac\w*|schuzk\w*|booking)\b/ },
+    { feature: 'crm', labelCs: 'CRM / automatizace', labelEn: 'CRM / automation', pattern: /\b(?:crm|automatiz\w*|integrac\w*|webhook\w*)\b/ },
+    { feature: 'actions', labelCs: 'Ovládání stránky', labelEn: 'Page control', pattern: /\b(?:akc\w*|ovlad\w*|actions|navigac\w*)\b/ },
+    { feature: 'live_data', labelCs: 'Živá data', labelEn: 'Live data', pattern: /\b(?:ziv\w*\s+dat\w*|scrape|rozpis\w*|tabulk\w*)\b/ },
 ];
+const PLANNING_CUE_RE = /\b(?:doporuc\w*|vyber\w*|navrhn\w*|porovn\w*|srovn\w*|filtr\w*|kalkul\w*|konfigur\w*|ktery\s+tarif|jaky\s+tarif|jakou\s+variant\w*|kterou\s+variant\w*|co\s+se\s+vejde|co\s+vybrat|recommend\w*|compare|which\s+plan|best\s+plan)\b/;
+/**
+ * Detects whether a visitor message expresses a multi-constraint planning / recommendation
+ * goal that benefits from the deterministic GoalWorkflowEngine planner & Micro-UI card.
+ */
+export function isGoalPlanningQuery(query) {
+    const norm = normalizeText(query);
+    if (!norm)
+        return false;
+    const constraints = extractGoalConstraints(query);
+    const hasBudget = typeof constraints.maxBudgetKc === 'number';
+    const hasFeatureConstraint = constraints.requiredFeatures.length > 0 || constraints.excludedFeatures.length > 0;
+    const hasPlanningCue = PLANNING_CUE_RE.test(norm);
+    if (hasBudget && (constraints.category || hasFeatureConstraint || hasPlanningCue || constraints.wantsPrefill)) {
+        return true;
+    }
+    if (hasFeatureConstraint && (hasPlanningCue || constraints.wantsPrefill || constraints.requiredFeatures.length + constraints.excludedFeatures.length >= 2)) {
+        return true;
+    }
+    if (hasPlanningCue && (constraints.category === 'agents' || constraints.category === 'websites' || constraints.category === 'sports')) {
+        return true;
+    }
+    return false;
+}
 export function extractGoalConstraints(query) {
     const norm = normalizeText(query);
     const constraints = {
@@ -51,9 +75,11 @@ export function extractGoalConstraints(query) {
 function formatKc(amount) {
     return `${Math.round(amount).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} Kč`;
 }
-function featureLabel(feature) {
-    var _a, _b;
-    return (_b = (_a = FEATURE_PATTERNS.find((f) => f.feature === feature)) === null || _a === void 0 ? void 0 : _a.labelCs) !== null && _b !== void 0 ? _b : feature;
+function featureLabel(feature, locale = 'cs') {
+    const entry = FEATURE_PATTERNS.find((f) => f.feature === feature);
+    if (!entry)
+        return feature;
+    return locale === 'en' ? entry.labelEn : entry.labelCs;
 }
 function evaluateOptions(constraints, catalog) {
     const matched = [];
@@ -68,7 +94,12 @@ function evaluateOptions(constraints, catalog) {
         }
         for (const req of constraints.requiredFeatures) {
             if (!option.features.includes(req)) {
-                reasons.push(`Neobsahuje požadovanou funkci: ${featureLabel(req)}`);
+                reasons.push(`Neobsahuje požadovanou funkci: ${featureLabel(req).toLowerCase()}`);
+            }
+        }
+        for (const excl of constraints.excludedFeatures) {
+            if (option.features.includes(excl)) {
+                reasons.push(`Obsahuje vyřazenou funkci: ${featureLabel(excl).toLowerCase()}`);
             }
         }
         if (reasons.length === 0) {
@@ -196,5 +227,131 @@ export class GoalWorkflowEngine {
             delta,
         };
     }
+    /**
+     * Builds a deterministic, zero-token Micro-UI card payload from a GoalPlan.
+     */
+    buildCardPayload(plan, catalog, options = {}) {
+        var _a, _b;
+        const locale = (_a = options.locale) !== null && _a !== void 0 ? _a : 'cs';
+        const relevantCatalog = plan.constraints.category
+            ? catalog.filter((item) => item.category === plan.constraints.category)
+            : catalog;
+        const pool = relevantCatalog.length > 0 ? relevantCatalog : catalog;
+        const availableFeatures = new Set();
+        for (const option of pool) {
+            for (const f of option.features)
+                availableFeatures.add(f);
+        }
+        const featureToggles = [...availableFeatures].map((id) => ({
+            id,
+            label: featureLabel(id, locale),
+            active: plan.constraints.requiredFeatures.includes(id),
+            excluded: plan.constraints.excludedFeatures.includes(id),
+        }));
+        const presetAmounts = ((_b = options.budgetPresetsKc) === null || _b === void 0 ? void 0 : _b.length)
+            ? [...new Set(options.budgetPresetsKc)].sort((a, b) => a - b)
+            : [6000, 10000, 20000];
+        const budgetPresets = [
+            ...presetAmounts.map((amount) => ({
+                label: locale === 'en' ? `Up to ${formatKc(amount)}` : `Do ${formatKc(amount)}`,
+                maxBudgetKc: amount,
+                active: plan.constraints.maxBudgetKc === amount,
+            })),
+            {
+                label: locale === 'en' ? 'Any budget' : 'Bez limitu',
+                maxBudgetKc: null,
+                active: plan.constraints.maxBudgetKc === undefined,
+            },
+        ];
+        const actions = [];
+        const comparableSelectors = plan.matched
+            .map((item) => item.selector)
+            .filter((sel) => typeof sel === 'string' && sel.trim().length > 0);
+        if (comparableSelectors.length >= 2) {
+            actions.push({
+                kind: 'compare',
+                label: locale === 'en' ? 'Compare on page' : 'Porovnat na stránce',
+                targets: comparableSelectors.slice(0, 4),
+            });
+        }
+        if (plan.matched.length > 0) {
+            const top = plan.matched[0];
+            const featuresText = plan.constraints.requiredFeatures.length > 0
+                ? ` (${plan.constraints.requiredFeatures.map((f) => featureLabel(f, locale).toLowerCase()).join(', ')})`
+                : '';
+            const budgetText = typeof plan.constraints.maxBudgetKc === 'number'
+                ? (locale === 'en' ? `, budget up to ${formatKc(plan.constraints.maxBudgetKc)}` : `, rozpočet do ${formatKc(plan.constraints.maxBudgetKc)}`)
+                : '';
+            actions.push({
+                kind: 'prefill',
+                label: locale === 'en' ? 'Prepare inquiry draft' : 'Připravit poptávku',
+                prefillNote: locale === 'en'
+                    ? `Interested in ${top.label} (${formatKc(top.priceKc)})${featuresText}${budgetText}.`
+                    : `Mám zájem o variantu ${top.label} (${formatKc(top.priceKc)})${featuresText}${budgetText}.`,
+            });
+        }
+        return {
+            kind: 'goal-planner',
+            summaryText: plan.summaryText,
+            matched: plan.matched,
+            excluded: plan.excluded,
+            constraints: plan.constraints,
+            ...(plan.delta ? { delta: plan.delta } : {}),
+            featureToggles,
+            budgetPresets,
+            actions,
+            plan,
+        };
+    }
+    /**
+     * Recomputes a Micro-UI card after a 1-click toggle, budget preset click, or text revision.
+     */
+    reviseCard(previousCard, patch, catalog, options = {}) {
+        if (patch.revisionQuery) {
+            const nextPlan = this.reviseConstraint(previousCard.plan, patch.revisionQuery, catalog);
+            return this.buildCardPayload(nextPlan, catalog, options);
+        }
+        const mergedRequired = new Set(previousCard.constraints.requiredFeatures);
+        const mergedExcluded = new Set(previousCard.constraints.excludedFeatures);
+        if (patch.toggleFeature) {
+            const f = patch.toggleFeature;
+            if (mergedRequired.has(f)) {
+                mergedRequired.delete(f);
+            }
+            else {
+                mergedRequired.add(f);
+                mergedExcluded.delete(f);
+            }
+        }
+        const nextBudget = patch.maxBudgetKc === null
+            ? undefined
+            : (patch.maxBudgetKc !== undefined ? patch.maxBudgetKc : previousCard.constraints.maxBudgetKc);
+        const merged = {
+            ...(nextBudget !== undefined ? { maxBudgetKc: nextBudget } : {}),
+            ...(previousCard.constraints.category !== undefined ? { category: previousCard.constraints.category } : {}),
+            requiredFeatures: [...mergedRequired],
+            excludedFeatures: [...mergedExcluded],
+            wantsPrefill: previousCard.constraints.wantsPrefill,
+        };
+        const { matched, excluded } = evaluateOptions(merged, catalog);
+        const prevIds = new Set(previousCard.plan.matched.map((m) => m.id));
+        const nextIds = new Set(matched.map((m) => m.id));
+        const delta = {
+            added: matched.filter((m) => !prevIds.has(m.id)).map((m) => m.label),
+            removed: previousCard.plan.matched.filter((m) => !nextIds.has(m.id)).map((m) => m.label),
+        };
+        const nextPlan = {
+            constraints: merged,
+            matched,
+            excluded,
+            steps: buildSteps(merged, matched),
+            summaryText: composeSummary(merged, matched, excluded, delta),
+            delta,
+        };
+        return this.buildCardPayload(nextPlan, catalog, options);
+    }
+}
+export function buildGoalCardPayload(plan, catalog, options = {}) {
+    return new GoalWorkflowEngine().buildCardPayload(plan, catalog, options);
 }
 //# sourceMappingURL=GoalWorkflowEngine.js.map

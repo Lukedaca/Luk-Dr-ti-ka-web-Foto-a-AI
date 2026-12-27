@@ -11,6 +11,9 @@ import {
   PendingActionCoordinator,
   extractProfileSiteLinks,
   InPageActionDispatcher,
+  GhostPilotOverlay,
+  TurnTakingController,
+  registerFrameMindWebMcpTools,
   collectDomInteractiveTargets,
   findInteractiveTargetIntent,
 } from '../../vendor/framemind-solution/dist/index.js';
@@ -51,6 +54,31 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   var pendingNavManager = new PendingNavigationManager();
   var actionCoordinator = new PendingActionCoordinator();
   var actionDispatcher = new InPageActionDispatcher();
+  var ghostOverlay = typeof document !== 'undefined'
+    ? new GhostPilotOverlay({
+        locale: chatbotLanguage() === 'en' ? 'en' : 'cs',
+        onUndo: function() {
+          actionDispatcher.undoLastActionAsync().then(function() {
+            chatbotSyncUndoBanner();
+          });
+        },
+        onTakeover: function() {
+          chatbotCancelActions();
+        },
+      })
+    : null;
+  var turnTaking = new TurnTakingController(actionCoordinator, function() {
+    if (typeof chatbotStopSpeech === 'function') chatbotStopSpeech();
+  });
+  if (typeof window !== 'undefined') {
+    try {
+      registerFrameMindWebMcpTools({
+        engine: chatbotGetLukasEngine(),
+        dispatcher: actionDispatcher,
+        prefix: 'lukas_ai',
+      });
+    } catch (e) {}
+  }
   var chatbotTurn = 0;
   var chatbotRequest = null;
   var chatbotVoiceSession = null;
@@ -2843,7 +2871,15 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
 
     chatbotTrack('answer_source', 'local');
     if ((!Array.isArray(replyActions) || replyActions.length === 0) && replyText && replyText.length >= 40) {
-      if (actionDispatcher.groundEvidenceInDom(replyText, { durationMs: 4200 })) {
+      var groundedMatch = actionDispatcher.groundEvidenceInDom(replyText, { durationMs: 4200 });
+      if (groundedMatch) {
+        if (ghostOverlay) {
+          ghostOverlay.setLocale(chatbotLanguage() === 'en' ? 'en' : 'cs');
+          ghostOverlay.showSpotlight(groundedMatch.subElement, {
+            durationMs: 4200,
+            label: chatbotLanguage() === 'en' ? 'Verified source on page' : 'Ověřený zdroj na stránce',
+          });
+        }
         chatbotTrack('dom_action', 'ground_evidence');
       }
     }
@@ -2965,6 +3001,21 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     if (!text || !text.trim()) return;
     if (chatbotState.isProcessing) return;
     text = text.trim();
+    var turnDecision = turnTaking.handleUserUtterance(text);
+    if (turnDecision.action === 'ignore-backchannel') {
+      if (chatbotDOM.heroInput) chatbotDOM.heroInput.value = '';
+      if (chatbotDOM.chatInput) chatbotDOM.chatInput.value = '';
+      return;
+    }
+    if (turnDecision.action === 'resume-previous' && turnDecision.resumeText) {
+      var resumeCopy = turnDecision.resumeText;
+      if (chatbotDOM.heroInput) chatbotDOM.heroInput.value = '';
+      if (chatbotDOM.chatInput) chatbotDOM.chatInput.value = '';
+      chatbotRenderBubble(chatbotDOM.heroMessages, 'user', text);
+      chatbotRenderBubble(chatbotDOM.messages, 'user', text);
+      chatbotDeliverLocalResult(resumeCopy, [], chatbotNormalizeMode(chatbotState.mode), chatbotState.voiceOutputEnabled, chatbotSpeechRequestId);
+      return;
+    }
     var turnId = ++chatbotTurn;
     if (chatbotTourActive) chatbotTourStop();
     chatbotCancelActions();

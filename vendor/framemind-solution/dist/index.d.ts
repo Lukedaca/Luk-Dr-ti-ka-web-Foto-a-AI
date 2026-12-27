@@ -49,4 +49,6 @@ export * from './CzechConversationEngine.js';
 export * from './MultilingualBridge.js';
 export * from './BrowserWebGpuSemanticAdapter.js';
 export * from './LiveKitRealtimeVoiceAdapter.js';
+export * from './GhostPilotOverlay.js';
+export * from './AgentRuntime.js';
 //# sourceMappingURL=index.d.ts.map
