@@ -25,6 +25,7 @@ import {
 } from "./_lib/visitor-memory.mjs";
 import PORTFOLIO_DATA from "../../data/portfolio.json" with { type: "json" };
 import { createLukasEngine } from "../../src/config/lukas.mjs";
+import { isForeignQuestion, isReadyLocalAnswer } from "../../src/js/lukas-answer-language.mjs";
 import { SafetyShield } from "../../vendor/framemind-solution/dist/index.js";
 import { canUseManagedChat } from "../../src/lib/tenant-policy.mjs";
 import { isAiDisclosureQuestion, buildAiDisclosureReply } from "../../src/lib/ai-disclosure.mjs";
@@ -1613,8 +1614,17 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
     return { fullText: leadFlow.text, actions: leadFlow.actions };
   }
 
+  // FrameMind Solution odpovídá první, bez modelu. Hotové věty jen na to, co nezná, a jen česky.
+  const coreAnswer = await createLukasEngine().respond({ text: getLastUserMessage(messages) });
+  if (isReadyLocalAnswer(coreAnswer)) {
+    await writeResolvedText(writer, encoder, coreAnswer.text, {
+      mode, fastPath: true, provider: "local", model: "framemind-solution", actions: [],
+    });
+    return { fullText: coreAnswer.text, actions: [] };
+  }
+
   const shouldUseToolRouting = ENABLE_TOOLS && isActionLikeRequest(normalizedLastUser);
-  const fastPath = shouldUseToolRouting ? null : buildFastPathResponse(mode, messages);
+  const fastPath = shouldUseToolRouting || isForeignQuestion(coreAnswer) ? null : buildFastPathResponse(mode, messages);
   if (fastPath) {
     await writeResolvedText(writer, encoder, fastPath, { mode, fastPath: true, model: "knowledge-fast-path" });
     return { fullText: fastPath, actions: [] };
@@ -1632,7 +1642,9 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, wr
   });
   // Lokální odpověď, když ji FMS zná, když dotaz neprošel SafetyShieldem (osobní či
   // platební údaje nejdou ke Gemini), nebo když API klíč chybí (preview, výpadek).
-  if (localResponse.reason !== "unknown" || !fmsFallbackEnabled) {
+  // Cizí dotaz, ke kterému má jádro jen českou větu, jde k modelu; bez modelu zůstane ta věta.
+  const needsTranslation = localResponse.reason === "known" && !isReadyLocalAnswer(localResponse);
+  if ((localResponse.reason !== "unknown" && !needsTranslation) || !fmsFallbackEnabled) {
     await writeResolvedText(writer, encoder, localResponse.text, {
       mode,
       fastPath: true,

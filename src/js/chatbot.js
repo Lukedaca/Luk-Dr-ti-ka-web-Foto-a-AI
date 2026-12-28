@@ -21,6 +21,7 @@ import {
   findInteractiveTargetIntent,
 } from '../../vendor/framemind-solution/dist/index.js';
 import { createLukasEngine, LUKAS_PROFILE, snapshot } from '../config/lukas.mjs';
+import { isForeignQuestion, isReadyLocalAnswer } from './lukas-answer-language.mjs';
 import {
   buildLukasKnowledgeGraph,
   synthesizeLukasDialogue,
@@ -2891,13 +2892,13 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     chatbotExecuteActions(replyActions, 400);
   }
 
-  async function chatbotProceedWithRemoteStream(text, modeAtSend, wantsVoice, speechRequestId) {
+  async function chatbotProceedWithRemoteStream(text, modeAtSend, wantsVoice, speechRequestId, verifiedText) {
     chatbotRequest = new AbortController();
     var signal = chatbotRequest.signal;
     var allowed = await chatbotCanAskProvider(text, signal);
     if (signal.aborted) return;
     if (!allowed) {
-      var turn = handleLukasConversationalTurn(text, chatbotGetLukasNlgGraph(), {
+      var turn = verifiedText ? { text: verifiedText } : handleLukasConversationalTurn(text, chatbotGetLukasNlgGraph(), {
         discourseContext: lukasDiscourseContext, isFallback: true
       });
       chatbotDeliverLocalResult((turn && turn.text) || chatbotText('chatbot.fallback', 'Na to teď neznám odpověď.'),
@@ -2984,7 +2985,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         }
 
         console.warn('Chat stream unavailable');
-        var turnFallback = handleLukasConversationalTurn(text, chatbotGetLukasNlgGraph(), {
+        var turnFallback = verifiedText ? { text: verifiedText } : handleLukasConversationalTurn(text, chatbotGetLukasNlgGraph(), {
           discourseContext: lukasDiscourseContext,
           isFallback: true,
         });
@@ -3102,7 +3103,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       history: chatbotState.messages.slice(0, -1).filter(function(m) { return m && m.role === 'user'; }).map(function(m) { return m.content; }),
     }).then(function(localResult) {
       if (turnId !== chatbotTurn) return;
-      if (localResult && localResult.reason === 'known') {
+      if (isReadyLocalAnswer(localResult)) {
         var replyText = localResult.text;
         var driftCheck = verifyAnswerAgainstLiveDom(replyText, { locale: chatbotLanguage() === 'en' ? 'en' : 'cs' });
         if (driftCheck && driftCheck.status === 'drifted' && driftCheck.disclaimerText) {
@@ -3121,9 +3122,16 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       }
 
       if (explicitNav && matchedLink) {
-        var replyText = 'Otevírám ' + matchedLink.label + '.';
+        var replyText = (chatbotLanguage() === 'en' || isForeignQuestion(localResult) ? 'Opening ' : 'Otevírám ') + matchedLink.label + '.';
         var replyActions = [{ tool: 'navigate', args: { path: matchedLink.path, label: matchedLink.label } }];
         chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, typeof replySuggestions !== 'undefined' ? replySuggestions : undefined, localResult && localResult.reason === 'known' ? localResult.decisionTrace : null);
+        return;
+      }
+
+      // Cizí jazyk: české věty nepatří, odpoví model. Ověřená česká věta jádra zůstane jako záloha.
+      if (isForeignQuestion(localResult)) {
+        chatbotProceedWithRemoteStream(text, modeAtSend, wantsVoice, speechRequestId,
+          localResult.reason === 'known' ? localResult.text : '');
         return;
       }
 
