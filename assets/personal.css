@@ -435,6 +435,7 @@ html[lang="en"] .personal-site .lang-en{display:block}
 }
 .footer-name{font-size:14px;font-weight:600;letter-spacing:-.02em;margin-right:auto;color:var(--text)}
 .footer-credit{font-family:var(--mono);font-size:10px;letter-spacing:.02em}
+.footer-legal{flex-basis:100%;margin:4px 0 0;font-size:11px;line-height:1.5;color:var(--muted)}
 .site-footer a:hover{color:var(--text)}
 
 /* ================================================================
