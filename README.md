@@ -51,8 +51,9 @@ Projekt je pripraveny pro Netlify z GitHub repozitare.
 
 Konfigurace je v [netlify.toml](./netlify.toml).
 
-## Agent „Lukas AI" (stav 27. 12. 2026)
+## Agent „Lukas AI" (stav 28. 12. 2026)
 
+- **Nic neni ulozene predem.** Poradi odpovedi: zivy web -> FrameMind Solution -> Gemini jen jako zaloha s textem webu -> priznani, ze to web neuvadi. Web cte `src/lib/zivy-osobni-web.mjs` (v prohlizeci otevrenou stranku, na serveru stazenou), odpoved z nej sklada `src/config/lukas.mjs`. Zmena textu, galerie nebo kontaktu na webu se v odpovedich projevi sama, do 5 minut i na serveru. Fakta, sekce ani cesty do kodu agenta nepatri; hlida to `tests/lukas-zivy-web.test.mjs`.
 - Lokalni jadro **FrameMind Solution 5.0.1** ve `vendor/framemind-solution` (GhostPilot 4.0 s `AgentRuntime`, izolovaným Shadow-DOM `GhostPilotOverlay` se Spotlight Curtain a Live Mission Bar Undo/Takeover, `ActionTransactionLog` Undo/Verify, samoopravným A11y DOM Graph, lokálním `PageContextSensor`, bezpečnou `Cross-Page Mission Recipe`, tvrdší `ClickSafety`, deiktickým označováním přes `CSS.highlights`, kauzálním rozbalováním `unfoldAncestors`, Minimum-Jerk Homing kurzorem, `LiveDomKnowledgeSync` Fact Drift Guard, rozšířeným `WebMcpBridge`, `DecisionTrace` „Jak agent rozhodl“, `TurnTakingController`, `CzechConversationEngine`, `MultilingualBridge`, `GoalWorkflowEngine`, opt-in WebGPU/LiveKit adaptéry a podepsanou aktivací hlasu přes `FRAMEMIND_VOICE_CONSENT_SECRET`). Bezi v prohlizeci (`src/js/chatbot.js`) i na serveru (`netlify/functions/chat.mjs` vytvari engine pres `createLukasEngine`); konfigurace je v `src/config/lukas.mjs`. Na Gemini jde dotaz jen kdyz ho jadro nezna, je nastaveny klic a projde `SafetyShield.isSafeForProvider`.
 - Nove funkce jadra 1.3.0 (facets, slotDependencies, listConjunction, upsertRecords) jsou opt-in a osobni web je nezapina.
 - Co jadro nezna, odpovi Google Gemini: `gemini-3.8-flash`, zalozni `gemini-3.7-flash` (env `GEMINI_CHAT_MODEL` v produkci nenastavena). Prohlidka (`tour.mjs`) take `gemini-3.8-flash`.

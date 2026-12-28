@@ -13,7 +13,6 @@ import {
 } from '../src/lib/tenant-policy.mjs';
 import {
   LUKAS_PROFILE,
-  lukasConfig,
   createLukasEngine,
 } from '../src/config/lukas.mjs';
 import {
@@ -23,29 +22,14 @@ import {
   VISITOR_TTL_DAYS,
 } from '../netlify/functions/_lib/visitor-memory.mjs';
 
-test('PersonalPortfolioProfile: correctly initializes portfolio identity and sections', () => {
+test('PersonalPortfolioProfile: identita bez uloženého obsahu webu', () => {
   assert.equal(LUKAS_PROFILE.domain, 'personal-portfolio');
   assert.equal(LUKAS_PROFILE.id, 'lukas-drsticka-portfolio');
   assert.match(LUKAS_PROFILE.disclosure, /Lukáš AI/i);
   assert.match(LUKAS_PROFILE.privacyNotice, /prohlížeči/i);
 
-  // Sections
-  const sectionIds = LUKAS_PROFILE.sections.map((s) => s.id);
-  assert.ok(sectionIds.includes('portfolio'));
-  assert.ok(sectionIds.includes('skills'));
-  assert.ok(sectionIds.includes('o-mne'));
-  assert.ok(sectionIds.includes('spoluprace'));
-  assert.ok(sectionIds.includes('pricing'));
-  assert.ok(sectionIds.includes('kontakt'));
-  assert.ok(sectionIds.includes('hybridni-agent'));
-
-  // Capabilities
-  const capNames = LUKAS_PROFILE.capabilities.map((c) => c.name);
-  assert.ok(capNames.includes('navigation'));
-  assert.ok(capNames.includes('gallery_filter'));
-  assert.ok(capNames.includes('theme_control'));
-  assert.ok(capNames.includes('media'));
-  assert.ok(capNames.includes('lead_inquiry'));
+  // Sekce, fakta ani galerie v profilu nejsou, dodá je živý web.
+  assert.deepEqual([...(LUKAS_PROFILE.sections || [])], []);
 });
 
 test('TenantPolicy: personal portfolio tenant has strict privacy and opt-in memory', () => {

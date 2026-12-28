@@ -150,8 +150,7 @@ function buildLimitResponse(reason, info) {
     info,
     fallback: {
       message:
-        "Zdá se, že jsme si pěkně popovídali — agent má momentálně nastavený limit, abych ho nezahltili. Pokud potřebuješ pokračovat v konkrétní poptávce, napiš mi přímo na lukas.drsticka@gmail.com nebo otevři poptávkový formulář s naší dosavadní konverzací. Odpovídám obvykle do 24 hodin.",
-      email: "lukas.drsticka@gmail.com",
+        "Agent má pro tuhle chvíli vyčerpaný limit zpráv. Pokud chceš pokračovat, napiš přes kontaktní formulář na webu.",
       action: "open_prefill_form",
     },
   };

@@ -9,25 +9,17 @@ import {
   collectDomSiteLinks,
   PendingNavigationManager,
   PendingActionCoordinator,
-  extractProfileSiteLinks,
   InPageActionDispatcher,
   GhostPilotOverlay,
   PageContextSensor,
   resolveDeicticReference,
-  verifyAnswerAgainstLiveDom,
   TurnTakingController,
   registerFrameMindWebMcpTools,
   collectDomInteractiveTargets,
   findInteractiveTargetIntent,
 } from '../../vendor/framemind-solution/dist/index.js';
-import { createLukasEngine, LUKAS_PROFILE, snapshot } from '../config/lukas.mjs';
-import { isForeignQuestion, isReadyLocalAnswer } from './lukas-answer-language.mjs';
-import {
-  buildLukasKnowledgeGraph,
-  synthesizeLukasDialogue,
-  handleLukasConversationalTurn,
-  createLukasDiscourseContext,
-} from './lukas-nlg-engine.mjs';
+import { castiWebu, jazykDotazu, nevim, zeptejSeWebu } from '../config/lukas.mjs';
+import { ctenarWebu } from '../lib/zivy-osobni-web.mjs';
 import { extractPcmFromBytes } from '../lib/tts-guard.mjs';
 import { cleanTextForSpeech } from '../lib/speech-text.mjs';
 import { prepareExplicitLead } from '../lib/contact-lead.mjs';
@@ -39,22 +31,17 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   var chatbotAnalytics = createAgentTracker({ endpoint: OWN_ANALYTICS_ENDPOINT });
   var chatbotTrack = chatbotAnalytics.track;
 
-  var lukasEngine = null;
-  function chatbotGetLukasEngine() {
-    if (!lukasEngine) {
-      lukasEngine = createLukasEngine();
-    }
-    return lukasEngine;
+  // Živý web: otevřená stránka se čte při každém dotazu znovu, stránky, na které odkazuje, se stáhnou.
+  // Česky píšící návštěvník na anglicky přepnuté stránce dostane původní český text z webu.
+  var chatbotCtiWeb = ctenarWebu();
+  var chatbotWeb = null;
+  var chatbotJazykOdpovedi = 'cs';
+  function chatbotNactiWeb(jazyk) {
+    var stranka = document.documentElement;
+    var otevrena = jazyk === 'en' || stranka.lang !== 'en' ? stranka.outerHTML : '';
+    return chatbotCtiWeb(window.location.origin, { jazyk: jazyk, uvodHtml: window.location.pathname === '/' || window.location.pathname === '/index.html' ? otevrena : '' })
+      .then(function(web) { chatbotWeb = web; return web; });
   }
-
-  var lukasNlgGraph = null;
-  function chatbotGetLukasNlgGraph() {
-    if (!lukasNlgGraph) {
-      lukasNlgGraph = buildLukasKnowledgeGraph(snapshot);
-    }
-    return lukasNlgGraph;
-  }
-  var lukasDiscourseContext = createLukasDiscourseContext();
   var pendingNavManager = new PendingNavigationManager();
   var actionCoordinator = new PendingActionCoordinator();
   var actionDispatcher = new InPageActionDispatcher();
@@ -79,7 +66,17 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   if (typeof window !== 'undefined') {
     try {
       registerFrameMindWebMcpTools({
-        engine: chatbotGetLukasEngine(),
+        // I cizí agent v prohlížeči dostane odpověď ze živého webu.
+        engine: {
+          respond: function(dotaz) {
+            var jazyk = jazykDotazu(dotaz.text, chatbotLanguage()) === 'en' ? 'en' : 'cs';
+            return chatbotNactiWeb(jazyk).then(function(web) {
+              return zeptejSeWebu(dotaz.text, web, { jazyk: jazyk }).then(function(o) {
+                return { reason: o.znama ? 'known' : 'unknown', intent: o.vysledek.intent, text: o.text || nevim(web, jazyk) };
+              });
+            });
+          }
+        },
         dispatcher: actionDispatcher,
         prefix: 'lukas_ai',
       });
@@ -136,60 +133,20 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         talk: {
           label: 'Talk',
           badge: isEn ? 'AI Hybrid Agent' : 'AI Hybridní Agent',
-          helper: isEn
-            ? 'Talk to me like a digital version of Lukas. English when needed, Czech by default.'
-            : 'Povídej si se mnou jako s digitální verzí Lukáše. Česky defaultně, anglicky podle potřeby.',
-          replies: isEn
-            ? [
-                { text: 'What do you do?', value: 'What exactly do you do and how do you help people?' },
-                { text: 'Reply by voice', value: 'Please reply by voice while I keep typing.' },
-                { text: 'Show portfolio', value: 'Show me the portfolio and tell me what stands out most.' },
-                { text: 'Photography', value: 'What photography services do you offer?' },
-                { text: 'Fotograf AI', value: 'Explain Fotograf AI to me in simple terms.' }
-              ]
-            : [
-                { text: 'Co přesně děláš?', value: 'Co přesně děláš a s čím lidem pomáháš?' },
-                { text: 'Odpovídej hlasem', value: 'Odpovídej mi prosím hlasem, ale já budu dál psát.' },
-                { text: 'Speak English', value: 'Please continue in English and tell me what you do.' },
-                { text: 'Ukaž portfolio', value: 'Ukaž mi portfolio a co je na něm nejzajímavější.' },
-                { text: 'Fotograf AI', value: 'Vysvětli mi lidsky, co je Fotograf AI.' }
-              ]
+          helper: isEn ? 'Ask about anything on this website.' : 'Zeptej se na cokoli, co je na tomhle webu.',
+          replies: chatbotLiveReplies('talk', isEn)
         },
         think: {
           label: 'Think',
           badge: isEn ? 'Agent reasoning' : 'Agentní úvaha',
-          helper: isEn
-            ? 'I will help choose a practical direction for photography, portfolio or collaboration.'
-            : 'Pomůžu vybrat praktický směr pro focení, portfolio nebo spolupráci.',
-          replies: isEn
-            ? [
-                { text: 'Latest gallery', value: 'Show me the latest photo gallery.' },
-                { text: 'Photo shoot choice', value: 'Help me choose the right type of photo shoot.' },
-                { text: 'Collaboration', value: 'What is the best next step if I want to work with Lukas?' }
-              ]
-            : [
-                { text: 'Nejnovější galerie', value: 'Ukaž mi nejnovější fotogalerii.' },
-                { text: 'Výběr focení', value: 'Pomoz mi vybrat vhodný typ focení.' },
-                { text: 'Spolupráce', value: 'Jaký je nejlepší další krok, když chci spolupracovat s Lukášem?' }
-              ]
+          helper: isEn ? 'I will help you choose and suggest the next step.' : 'Pomůžu ti vybrat a navrhnu další krok.',
+          replies: chatbotLiveReplies('think', isEn)
         },
         build: {
           label: 'Brief',
           badge: isEn ? 'Inquiry brief' : 'Poptávkový brief',
-          helper: isEn
-            ? 'I prepare a short non-technical brief for a shoot, portfolio or collaboration.'
-            : 'Připravím krátký netechnický brief pro focení, portfolio nebo spolupráci.',
-          replies: isEn
-            ? [
-                { text: 'Shoot brief', value: 'Create a short inquiry brief for a photo shoot.' },
-                { text: 'Portfolio note', value: 'Prepare a short note about what I liked in the portfolio.' },
-                { text: 'Contact message', value: 'Draft a short message for contacting Lukas about collaboration.' }
-              ]
-            : [
-                { text: 'Brief focení', value: 'Vytvoř krátký poptávkový brief pro focení.' },
-                { text: 'Poznámka k portfoliu', value: 'Připrav krátkou poznámku k tomu, co mě zaujalo v portfoliu.' },
-                { text: 'Zpráva Lukášovi', value: 'Navrhni krátkou zprávu Lukášovi kvůli spolupráci.' }
-              ]
+          helper: isEn ? 'I will prepare a short brief or message for the contact form.' : 'Připravím krátký brief nebo zprávu do kontaktního formuláře.',
+          replies: chatbotLiveReplies('build', isEn)
         }
       },
       workbench: {
@@ -237,42 +194,25 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     };
   }
 
-  var CHATBOT_MODE_META = {
-    talk: {
-      label: 'Talk',
-      badge: 'Public presence',
-      helper: 'Povídej si se mnou jako s digitální verzí Lukáše. Česky defaultně, anglicky podle potřeby.',
-      replies: [
-        { text: 'Co přesně děláš?', value: 'Co přesně děláš a s čím lidem pomáháš?' },
-        { text: 'Odpovídej hlasem', value: 'Odpovídej mi prosím hlasem, ale já budu dál psát.' },
-        { text: 'Speak English', value: 'Please continue in English and tell me what you do.' },
-        { text: 'Ukaž portfolio', value: 'Ukaž mi portfolio a co je na něm nejzajímavější.' },
-        { text: 'Fotograf AI', value: 'Vysvětli mi lidsky, co je Fotograf AI.' }
-      ]
-    },
-    think: {
-      label: 'Think',
-      badge: 'Agent reasoning',
-      helper: 'Pomůžu vybrat praktický směr pro focení, portfolio nebo spolupráci.',
-      replies: [
-        { text: 'Nejnovější galerie', value: 'Ukaž mi nejnovější fotogalerii.' },
-        { text: 'Výběr focení', value: 'Pomoz mi vybrat vhodný typ focení.' },
-        { text: 'Spolupráce', value: 'Jaký je nejlepší další krok, když chci spolupracovat s Lukášem?' }
-      ]
-    },
-    build: {
-      label: 'Brief',
-      badge: 'Poptávkový brief',
-      helper: 'Připravím krátký netechnický brief pro focení, portfolio nebo spolupráci.',
-      replies: [
-        { text: 'Brief focení', value: 'Vytvoř krátký poptávkový brief pro focení.' },
-        { text: 'Poznámka k portfoliu', value: 'Připrav krátkou poznámku k tomu, co mě zaujalo v portfoliu.' },
-        { text: 'Zpráva Lukášovi', value: 'Navrhni krátkou zprávu Lukášovi kvůli spolupráci.' }
-      ]
+  // Návrhy dotazů z toho, co je právě na stránce: nadpisy sekcí a témata z kontaktního formuláře.
+  function chatbotLiveReplies(mode, isEn) {
+    var out = [];
+    var add = function(text, value) { if (text && out.length < 5) out.push({ text: text.slice(0, 40), value: value }); };
+    if (mode === 'build') {
+      var select = chatbotFindContactField(chatbotFindContactForm(), 'service');
+      Array.from(select ? select.options : []).slice(0, 3).forEach(function(option) {
+        var tema = option.textContent.trim();
+        add('Brief: ' + tema, isEn ? 'Create a short inquiry brief: ' + tema : 'Vytvoř krátký poptávkový brief: ' + tema);
+      });
+      return out;
     }
-  };
-
-  var CHATBOT_WELCOME = 'Ahoj, jsem Lukáš AI – AI Hybridní Agent. Umím si s tebou povídat, promyslet zadání a rovnou připravit mini výstup. Můžeš psát česky i anglicky a můžeš se mnou i mluvit hlasem.';
+    if (document.querySelector('a time[datetime]')) add(isEn ? 'Latest gallery' : 'Nejnovější galerie', isEn ? 'Show me the latest gallery' : 'Ukaž mi nejnovější galerii');
+    var casti = chatbotWeb && (chatbotWeb.jazyk === 'en') === isEn ? castiWebu(chatbotWeb).map(function(m) { return m.nadpis; })
+      : Array.from(document.querySelectorAll('main section[id] h2')).filter(function(h) { return !h.closest('[data-fm-agent-ui]') && !/\?$/.test(h.textContent.trim()); }).map(function(h) { return h.textContent.trim(); });
+    casti.slice(0, mode === 'think' ? 2 : 3).forEach(function(nadpis) { add(nadpis, nadpis); });
+    if (mode === 'talk') add(isEn ? 'Reply by voice' : 'Odpovídej hlasem', isEn ? 'Please reply by voice while I keep typing.' : 'Odpovídej mi prosím hlasem, ale já budu dál psát.');
+    return out;
+  }
 
   function chatbotWelcomeMessage() {
     return chatbotLocale().welcome;
@@ -293,15 +233,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       artifactTitle: mode === 'build'
         ? (isEn ? 'What I can prepare' : 'Co můžu připravit')
         : (isEn ? 'What this mode can do' : 'Co tenhle režim umí'),
-      artifactBody: mode === 'build'
-        ? (isEn ? 'I can prepare a short non-technical brief, contact message or portfolio note.' : 'Můžu připravit krátký netechnický brief, zprávu ke kontaktu nebo poznámku k portfoliu.')
-        : mode === 'think'
-          ? (isEn ? 'I can help choose a sensible next step around photography, portfolio or collaboration.' : 'Můžu pomoct vybrat rozumný další krok kolem focení, portfolia nebo spolupráce.')
-          : (isEn ? 'I can talk about Lukas, the projects, the portfolio and switch into an agent workflow when it makes sense.' : 'Můžu mluvit o Lukášovi, projektech, portfoliu a při správné chvíli se přepnout do agentního režimu.'),
-      ctaLabel: mode === 'build' ? (isEn ? 'Prepare a brief' : 'Připravit brief') : (isEn ? 'Show latest gallery' : 'Ukázat nejnovější galerii'),
-      ctaValue: mode === 'build'
-        ? (isEn ? 'Create a short non-technical collaboration brief.' : 'Vytvoř krátký netechnický brief ke spolupráci.')
-        : (isEn ? 'Show me the latest photo gallery.' : 'Ukaž mi nejnovější fotogalerii.')
+      artifactBody: meta.helper,
+      ctaLabel: (meta.replies[0] || {}).text || '',
+      ctaValue: (meta.replies[0] || {}).value || ''
     };
   }
 
@@ -1527,194 +1461,6 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     chatbotRenderMemoryCard(chatbotDOM.messages);
   }
 
-  function chatbotNormalizeGalleryCategory(category) {
-    var value = String(category || '').toLowerCase();
-    if (value === 'all' || value === 'vse' || value === 'vše') return 'all';
-    if (value === 'ai') return 'ai';
-    return 'foto';
-  }
-
-  var CHATBOT_PROJECT_LINKS = {
-    'sport-12': '/galerie/prerov-vs-velka-bystrice/'
-  };
-
-  function chatbotApplyPortfolioFilter(category) {
-    var filter = chatbotNormalizeGalleryCategory(category);
-    var buttons = document.querySelectorAll('.filter-btn, [data-filter]');
-    buttons.forEach(function(btn) {
-      var isActive = btn.getAttribute('data-filter') === filter;
-      btn.classList.toggle('active', isActive);
-      if (isActive && typeof btn.click === 'function') {
-        btn.click();
-      }
-    });
-
-    document.querySelectorAll('.portfolio-item').forEach(function(item) {
-      var itemCategory = item.getAttribute('data-category') || '';
-      item.style.display = (filter === 'all' || itemCategory === filter) ? 'block' : 'none';
-    });
-
-    var portfolio = document.getElementById('portfolio');
-    if (portfolio) portfolio.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    var grid = document.getElementById('portfolioGrid') || document.getElementById('portfolio-grid') || portfolio;
-    if (grid) {
-      grid.classList.add('ai-highlight');
-      setTimeout(function() { grid.classList.remove('ai-highlight'); }, 2400);
-    }
-  }
-
-  function chatbotOpenPortfolioProject(projectId) {
-    var safeId = String(projectId || '').replace(/[^a-z0-9_-]/gi, '');
-    if (!safeId) return;
-
-    var portfolio = document.getElementById('portfolio');
-    if (portfolio) portfolio.scrollIntoView({ behavior: 'smooth', block: 'start' });
-
-    var card = document.querySelector('[data-project-id="' + safeId + '"]');
-    if (card) {
-      card.classList.add('ai-highlight');
-      setTimeout(function() { card.classList.remove('ai-highlight'); }, 2400);
-
-      var directLink = card.getAttribute('href') || card.getAttribute('data-project-link');
-      if (directLink) {
-        setTimeout(function() { window.location.href = directLink; }, 650);
-        return;
-      }
-
-      if (typeof card.click === 'function') {
-        setTimeout(function() { card.click(); }, 650);
-        return;
-      }
-    }
-
-    if (CHATBOT_PROJECT_LINKS[safeId]) {
-      setTimeout(function() { window.location.href = CHATBOT_PROJECT_LINKS[safeId]; }, 650);
-    }
-  }
-
-  var CHATBOT_SECTION_TARGETS = {
-    'portfolio': {
-      selectors: ['#portfolio'],
-      highlight: 'portfolio-grid',
-      block: 'start'
-    },
-    'skills': {
-      selectors: ['#skills'],
-      highlight: 'skills-grid',
-      block: 'start'
-    },
-    'o-mne': {
-      selectors: ['#o-mne'],
-      highlight: '#o-mne',
-      block: 'start'
-    },
-    'spoluprace': {
-      selectors: ['#spoluprace'],
-      highlight: '#spoluprace',
-      block: 'start'
-    },
-    'kontakt': {
-      selectors: ['#kontakt'],
-      highlight: 'contact-form',
-      block: 'start'
-    },
-    'hybridni-agent': {
-      selectors: ['#hybridni-agent'],
-      highlight: '#hybridni-agent',
-      block: 'start'
-    },
-    'contact-form': {
-      selectors: ['#contactForm', '#contact-form', 'form[name="contact"]'],
-      highlight: 'contact-form',
-      block: 'center'
-    },
-    'pricing': {
-      selectors: ['#pricing', '[data-section="pricing"]', '#spoluprace'],
-      highlight: 'pricing',
-      block: 'start'
-    }
-  };
-
-  var CHATBOT_SECTION_ALIASES = {
-    'portfolio': 'portfolio',
-    'portfolia': 'portfolio',
-    'portfoliu': 'portfolio',
-    'portfoliem': 'portfolio',
-    'galerie': 'portfolio',
-    'fotogalerie': 'portfolio',
-    'fotky': 'portfolio',
-    'fotografie': 'portfolio',
-    'portfolio-grid': 'portfolio',
-    'portfoliogrid': 'portfolio',
-    'skills': 'skills',
-    'dovednosti': 'skills',
-    'dovednostech': 'skills',
-    'schopnosti': 'skills',
-    'schopnostech': 'skills',
-    'skills-grid': 'skills',
-    'skillsgrid': 'skills',
-    'o-mne': 'o-mne',
-    'omne': 'o-mne',
-    'about': 'o-mne',
-    'lukas': 'o-mne',
-    'spoluprace': 'spoluprace',
-    'spolupraci': 'spoluprace',
-    'sluzby': 'spoluprace',
-    'sluzbach': 'spoluprace',
-    'sluzbami': 'spoluprace',
-    'sluzeb': 'spoluprace',
-    'kontakt': 'kontakt',
-    'kontaktu': 'kontakt',
-    'contact': 'kontakt',
-    'formular': 'contact-form',
-    'formulare': 'contact-form',
-    'contactform': 'contact-form',
-    'contact-form': 'contact-form',
-    'cenik': 'pricing',
-    'ceny': 'pricing',
-    'pricing': 'pricing',
-    'agent': 'hybridni-agent',
-    'chat': 'hybridni-agent',
-    'chatbot': 'hybridni-agent',
-    'ai': 'hybridni-agent',
-    'lukas-ai': 'hybridni-agent',
-    'lukasai': 'hybridni-agent',
-    'hybridni-agent': 'hybridni-agent',
-    'hybridniagent': 'hybridni-agent'
-  };
-
-  var CHATBOT_HIGHLIGHT_TARGETS = {
-    'pricing': '#pricing, [data-section="pricing"], #spoluprace',
-    'portfolio-grid': '#portfolioGrid, #portfolio-grid, #portfolio',
-    'portfolio': '#portfolioGrid, #portfolio-grid, #portfolio',
-    'contact-form': '#contactForm, #contact-form, form[name="contact"]',
-    'kontakt': '#contactForm, #contact-form, form[name="contact"], #kontakt',
-    'skills-grid': '#skills-grid, #skills',
-    'skills': '#skills-grid, #skills',
-    'showreel': '#showreel',
-    'spoluprace': '#spoluprace',
-    'o-mne': '#o-mne',
-    'hybridni-agent': '#hybridni-agent'
-  };
-
-  // ===== Site Adapter (FrameMind) =====
-  // Jediné místo, kde žijí site-specifická fakta tohoto webu.
-  // Engine (resolver/runAction) sahá výhradně sem — nikdy ne na selektory napřímo.
-  // Drop na jiný web = přepojit hodnoty tady, engine se nemění.
-  var CHATBOT_SITE_MANIFEST = {
-    sectionTargets: CHATBOT_SECTION_TARGETS,
-    sectionAliases: CHATBOT_SECTION_ALIASES,
-    highlightTargets: CHATBOT_HIGHLIGHT_TARGETS,
-    projectLinks: CHATBOT_PROJECT_LINKS,
-    serviceCardSelector: function (service) {
-      return '[data-service="' + String(service || '').replace(/"/g, '') + '"]';
-    },
-    contactStatusId: 'contactStatus',
-    portfolioStatsId: 'portfolio-stats',
-    availabilityId: 'availability',
-    latestProjectId: 'sport-15'
-  };
-
   function chatbotNormalizeTargetKey(value) {
     return String(value || '')
       .replace(/^#/, '')
@@ -1725,25 +1471,16 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       .replace(/^-+|-+$/g, '');
   }
 
-  function chatbotResolveSectionKey(target) {
-    var key = chatbotNormalizeTargetKey(target);
-    if (!key) return '';
-    if (CHATBOT_SECTION_TARGETS[key]) return key;
-    if (CHATBOT_SECTION_ALIASES[key]) return CHATBOT_SECTION_ALIASES[key];
-    var compact = key.replace(/-/g, '');
-    if (CHATBOT_SECTION_ALIASES[compact]) return CHATBOT_SECTION_ALIASES[compact];
-    return key;
-  }
-
-  function chatbotFindBySelectors(selectors) {
-    if (!Array.isArray(selectors)) return null;
-    for (var i = 0; i < selectors.length; i += 1) {
-      try {
-        var el = document.querySelector(selectors[i]);
-        if (el) return el;
-      } catch (e) {}
-    }
-    return null;
+  // Cíl na stránce: formulář, prvek s tím id, nebo sekce, jejíž nadpis či odkaz v menu tak zní.
+  function chatbotFindSection(target) {
+    var raw = String(target || '').trim().replace(/^#/, '');
+    if (!raw) return null;
+    var key = chatbotNormalizeTargetKey(raw);
+    if (/^(contact-?form|formular\w*)$/.test(key)) return chatbotFindContactForm();
+    var byId = document.getElementById(raw) || document.getElementById(key);
+    if (byId) return byId;
+    var live = findInteractiveTargetIntent(raw, collectDomInteractiveTargets(document).filter(function(t) { return t.kind === 'section'; }));
+    return live ? document.getElementById(live.id) || chatbotQuerySafe(live.selector) : null;
   }
 
   function chatbotScrollElement(el, block) {
@@ -1766,21 +1503,8 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     return true;
   }
 
-  function chatbotResolveHighlightSelector(target) {
-    var raw = String(target || '').trim();
-    if (!raw) return '';
-    var key = chatbotNormalizeTargetKey(raw);
-    return CHATBOT_HIGHLIGHT_TARGETS[raw] || CHATBOT_HIGHLIGHT_TARGETS[key] || raw;
-  }
-
   function chatbotHighlightSelector(target) {
-    var selector = chatbotResolveHighlightSelector(target);
-    if (!selector) return false;
-    var el = null;
-    try { el = document.querySelector(selector); } catch (e) {}
-    if (!el && selector.indexOf(',') === -1) {
-      el = document.getElementById(selector.replace(/^#/, ''));
-    }
+    var el = chatbotFindSection(target) || chatbotQuerySafe(target);
     if (!el) return false;
     actionDispatcher.unfoldAncestors(el);
     el.classList.add('ai-highlight');
@@ -1793,22 +1517,13 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
 
   function chatbotScrollToSection(target, options) {
     var settings = options || {};
-    var raw = String(target || '').trim();
-    var key = chatbotResolveSectionKey(raw);
-    var config = CHATBOT_SECTION_TARGETS[key];
-    var el = config ? chatbotFindBySelectors(config.selectors) : null;
-
-    if (!el && raw) {
-      var id = raw.replace(/^#/, '');
-      el = document.getElementById(id) || document.getElementById(chatbotNormalizeTargetKey(raw));
-    }
+    var el = chatbotFindSection(target);
     if (!el) return false;
 
-    chatbotScrollElement(el, settings.block || (config && config.block) || 'start');
+    chatbotScrollElement(el, settings.block || (el === chatbotFindContactForm() ? 'center' : 'start'));
 
-    var highlight = settings.highlightSelector || (config && config.highlight) || (el.id && '#' + el.id);
-    if (settings.highlight !== false && highlight) {
-      setTimeout(function() { chatbotHighlightSelector(highlight); }, 480);
+    if (settings.highlight !== false && el.id) {
+      setTimeout(function() { chatbotHighlightSelector(settings.highlightSelector || el.id); }, 480);
     }
     return true;
   }
@@ -1825,14 +1540,8 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
           CHATBOT_TOOL_HANDLERS.navigate({ path: action.target || (action.args && action.args.path) });
         }
         break;
-      case 'filter':
-        chatbotApplyPortfolioFilter(action.target);
-        break;
       case 'highlight':
         chatbotHighlightSelector(action.target);
-        break;
-      case 'project':
-        chatbotOpenPortfolioProject(action.target);
         break;
     }
   }
@@ -1840,12 +1549,6 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   // ===== Engine: resolver (čistý, bez side-efektů) =====
   // Z tool+args vrátí cílový DOM prvek pomocí Site Adapteru. Nic nemění.
   // Slouží pilíři 1 (ghost kurzor) — kam má kurzor najet a co rozsvítit.
-  function chatbotManifestSectionEl(sectionKey) {
-    var key = chatbotResolveSectionKey(sectionKey);
-    var config = CHATBOT_SITE_MANIFEST.sectionTargets[key];
-    return config ? chatbotFindBySelectors(config.selectors) : null;
-  }
-
   function chatbotQuerySafe(selector) {
     if (!selector) return null;
     try { return document.querySelector(selector); } catch (e) { return null; }
@@ -1853,19 +1556,18 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
 
   function chatbotResolveTarget(tool, args) {
     args = args || {};
-    var M = CHATBOT_SITE_MANIFEST;
     switch (tool) {
       case 'scroll_to':
-        return chatbotManifestSectionEl(args.section);
+        return chatbotFindSection(args.section);
       case 'navigate':
         if (args && args.path && args.path.startsWith('#')) {
-          return chatbotManifestSectionEl(args.path.slice(1));
+          return chatbotFindSection(args.path.slice(1));
         }
         return null;
       case 'highlight_element':
-        return chatbotQuerySafe(chatbotResolveHighlightSelector(args.target || args.selector));
+        return chatbotFindSection(args.target) || chatbotQuerySafe(args.selector || args.target);
       case 'inspect_item':
-        return chatbotQuerySafe(chatbotResolveHighlightSelector(args.target || args.selector));
+        return chatbotFindSection(args.target) || chatbotQuerySafe(args.selector || args.target);
       case 'highlight_range': {
         var dm = actionDispatcher.findDeicticTextMatch(args.query || args.text || args.target || '');
         return dm ? dm.subElement : null;
@@ -1877,24 +1579,6 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       case 'open_accordion':
       case 'fill_field':
         return actionDispatcher.findTargetElement(args.selector || args.target || args.id || '');
-      case 'filter_gallery':
-        return chatbotManifestSectionEl('portfolio');
-      case 'show_pricing':
-      case 'compare_services':
-        return chatbotQuerySafe(M.highlightTargets.pricing);
-      case 'show_project_detail':
-        return chatbotQuerySafe('[data-project-id="' + String(args.project_id || '').replace(/[^a-z0-9_-]/gi, '') + '"]')
-          || chatbotManifestSectionEl('portfolio');
-      case 'open_lightbox':
-        return chatbotQuerySafe('[data-image-id="' + String(args.image_id || '').replace(/"/g, '') + '"]');
-      case 'compare_before_after':
-        return chatbotQuerySafe('[data-before-after="' + String(args.image_id || '').replace(/"/g, '') + '"]');
-      case 'play_showreel':
-        return chatbotQuerySafe(M.highlightTargets.showreel);
-      case 'show_portfolio_stats':
-        return document.getElementById(M.portfolioStatsId) || chatbotManifestSectionEl('portfolio');
-      case 'check_availability':
-        return document.getElementById(M.availabilityId) || chatbotManifestSectionEl('kontakt');
       default:
         return null;
     }
@@ -2020,67 +1704,6 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       if (desktop) desktop.textContent = icon;
       if (mobile) mobile.textContent = icon;
     },
-    open_lightbox: function(args) {
-      var img = document.querySelector('[data-image-id="' + (args.image_id || '').replace(/"/g,'') + '"], #' + (args.image_id || '').replace(/[^a-z0-9_-]/gi,''));
-      if (img && typeof img.click === 'function') img.click();
-    },
-    play_showreel: function() {
-      var video = document.getElementById('showreel') || document.querySelector('video[data-showreel]');
-      if (video && typeof video.play === 'function') {
-        chatbotScrollElement(video, 'center');
-        video.play().catch(function() {});
-      }
-    },
-    filter_gallery: function(args) {
-      chatbotApplyPortfolioFilter(args.category);
-    },
-    show_project_detail: function(args) {
-      chatbotOpenPortfolioProject(args.project_id);
-    },
-    compare_before_after: function(args) {
-      var slider = document.querySelector('[data-before-after="' + (args.image_id || '').replace(/"/g,'') + '"]');
-      if (slider) slider.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    },
-    show_portfolio_stats: function() {
-      var stats = document.getElementById('portfolio-stats');
-      if (stats) {
-        chatbotScrollElement(stats, 'center');
-      } else {
-        chatbotScrollToSection('portfolio');
-      }
-    },
-    recommend_service: function() {},
-    generate_quote_estimate: function() {},
-    create_project_brief: function() {},
-    show_pricing: function(args) {
-      chatbotScrollToSection('pricing');
-      if (args && args.service) {
-        var card = document.querySelector('[data-service="' + args.service + '"]');
-        if (card) {
-          card.classList.add('ai-highlight');
-          setTimeout(function() { card.classList.remove('ai-highlight'); }, 3000);
-        }
-      }
-    },
-    compare_services: function(args) {
-      chatbotScrollToSection('pricing', { highlight: false });
-      [args.service_a, args.service_b].forEach(function(svc) {
-        if (!svc) return;
-        var card = document.querySelector('[data-service="' + svc + '"]');
-        if (card) {
-          card.classList.add('ai-highlight');
-          setTimeout(function() { card.classList.remove('ai-highlight'); }, 3500);
-        }
-      });
-    },
-    check_availability: function() {
-      var avail = document.getElementById('availability') || document.getElementById('kontakt');
-      if (avail) {
-        chatbotScrollElement(avail, 'center');
-      } else {
-        chatbotScrollToSection('kontakt');
-      }
-    }
   };
 
   function chatbotExecuteToolCall(action) {
@@ -2347,26 +1970,17 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   var chatbotTourTimer = null;
   var chatbotTourStyleInjected = false;
 
-  var CHATBOT_TOUR_FALLBACK = {
-    cs: [
-      { say: 'Ráda vám naživo ukážu, co tenhle hybridní agent zvládne.', tool: 'scroll_to', args: { section: 'hybridni-agent' } },
-      { say: 'Tohle je hybridní agent — mluví a zároveň sám ovládá celý web.', tool: 'highlight_element', args: { target: 'skills-grid' } },
-      { say: 'Takhle bych vašim klientům ukázala portfolio.', tool: 'filter_gallery', args: { category: 'all' } },
-      { say: 'A čísla, která budují důvěru.', tool: 'show_portfolio_stats', args: {} },
-      { say: 'A takhle nezávazně chytnete poptávku.', tool: 'scroll_to', args: { section: 'kontakt' } },
-    ],
-    en: [
-      { say: 'Let me show you live what this hybrid agent can do.', tool: 'scroll_to', args: { section: 'hybridni-agent' } },
-      { say: 'This is the hybrid agent — it talks and drives the whole site itself.', tool: 'highlight_element', args: { target: 'skills-grid' } },
-      { say: 'This is how I would show your clients the portfolio.', tool: 'filter_gallery', args: { category: 'all' } },
-      { say: 'And the numbers that build trust.', tool: 'show_portfolio_stats', args: {} },
-      { say: 'And this is how you capture a lead, no pressure.', tool: 'scroll_to', args: { section: 'kontakt' } },
-    ]
-  };
-
   function chatbotTourLang() { return chatbotLanguage() === 'en' ? 'en' : 'cs'; }
   function chatbotTourStrings() { return chatbotLocale().tour; }
-  function chatbotTourFallback(lang) { return CHATBOT_TOUR_FALLBACK[lang] || CHATBOT_TOUR_FALLBACK.cs; }
+  // Prohlídka bez modelu: nadpis a první věta každé živé sekce, doslova z webu.
+  function chatbotTourFallback(lang) {
+    return chatbotNactiWeb(lang).then(function(web) {
+      return (web ? web.mista : []).filter(function(m) { return m.uroven === 1 && m.kotva && m.nadpis && (m.radky.length || m.vycet.length) && document.getElementById(m.kotva); }).slice(0, 6).map(function(m) {
+        var veta = (m.radky.join(' ').match(/^.{15,170}?[.!?](?=\s|$)/) || [''])[0];
+        return { say: m.nadpis + (/[.!?]$/.test(m.nadpis) ? '' : '.') + (veta ? ' ' + veta : ''), tool: 'scroll_to', args: { section: m.kotva } };
+      });
+    });
+  }
 
   function chatbotTourEnsureStyle() {
     if (chatbotTourStyleInjected) return;
@@ -2844,7 +2458,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     existing.textContent = (typeof currentLang !== 'undefined' && currentLang === 'en') ? 'Undo last action' : 'Vr\u00e1tit posledn\u00ed akci';
   }
 
-  function chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, customSuggestions, decisionTrace) {
+  function chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, customSuggestions, decisionTrace, evidence) {
     var bubbles = chatbotCreateStreamingBubbles();
     if (bubbles) {
       bubbles.replace(replyText);
@@ -2876,8 +2490,8 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     }
 
     chatbotTrack('answer_source', 'local');
-    if ((!Array.isArray(replyActions) || replyActions.length === 0) && replyText && replyText.length >= 40) {
-      var groundedMatch = actionDispatcher.groundEvidenceInDom(replyText, { durationMs: 4200 });
+    if ((!Array.isArray(replyActions) || replyActions.length === 0) && evidence && evidence.length >= 20) {
+      var groundedMatch = actionDispatcher.groundEvidenceInDom(evidence, { durationMs: 4200 });
       if (groundedMatch) {
         if (ghostOverlay) {
           ghostOverlay.setLocale(chatbotLanguage() === 'en' ? 'en' : 'cs');
@@ -2898,11 +2512,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     var allowed = await chatbotCanAskProvider(text, signal);
     if (signal.aborted) return;
     if (!allowed) {
-      var turn = verifiedText ? { text: verifiedText } : handleLukasConversationalTurn(text, chatbotGetLukasNlgGraph(), {
-        discourseContext: lukasDiscourseContext, isFallback: true
-      });
-      chatbotDeliverLocalResult((turn && turn.text) || chatbotText('chatbot.fallback', 'Na to teď neznám odpověď.'),
-        [], modeAtSend, wantsVoice, speechRequestId, turn && turn.suggestions);
+      chatbotDeliverLocalResult(verifiedText || nevim(chatbotWeb, chatbotJazykOdpovedi), [], modeAtSend, wantsVoice, speechRequestId);
       return;
     }
     var streamSpeechStarted = false;
@@ -2977,26 +2587,21 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         if (err && err.limitReached) {
           var limitData = err.limitData || {};
           var fb = limitData.fallback || {};
-          var msg = fb.message || 'Zdá se, že jsme si pěkně popovídali. Pokud potřebuješ pokračovat, napiš mi přímo na lukas.drsticka@gmail.com.';
+          var msg = chatbotLanguage() === 'en'
+            ? 'I have reached the message limit for now. You can continue through the contact form.'
+            : fb.message || 'Agent má pro tuhle chvíli vyčerpaný limit zpráv. Pokud chceš pokračovat, napiš přes kontaktní formulář.';
           if (bubbles) bubbles.replace(msg);
           chatbotState.messages.push({ role: 'assistant', content: msg });
-          chatbotShowEmailFallback(fb);
+          chatbotShowEmailFallback();
           return;
         }
 
         console.warn('Chat stream unavailable');
-        var turnFallback = verifiedText ? { text: verifiedText } : handleLukasConversationalTurn(text, chatbotGetLukasNlgGraph(), {
-          discourseContext: lukasDiscourseContext,
-          isFallback: true,
-        });
-        var fallback = (turnFallback && turnFallback.text) || chatbotText('chatbot.fallback', 'Jsem Lukáš AI – AI Hybridní Agent. K tomuto dotazu nemám v ověřeném přehledu přímou odpověď. Můžeš se podívat do portfolia, na ceník nebo mi napsat na lukas.drsticka@gmail.com.');
+        var fallback = verifiedText || nevim(chatbotWeb, chatbotJazykOdpovedi);
         if (bubbles) bubbles.replace(fallback);
         chatbotState.messages.push({ role: 'assistant', content: fallback });
-        if (turnFallback && turnFallback.suggestions && turnFallback.suggestions.length > 0) {
-          var fbReplies = turnFallback.suggestions.map(function(s) { return { text: s, value: s }; });
-          chatbotRenderQuickReplies(chatbotDOM.heroQuickReplies, fbReplies);
-          chatbotRenderQuickReplies(chatbotDOM.quickReplies, fbReplies);
-        }
+        chatbotRenderQuickReplies(chatbotDOM.heroQuickReplies, chatbotModeMeta(modeAtSend).replies);
+        chatbotRenderQuickReplies(chatbotDOM.quickReplies, chatbotModeMeta(modeAtSend).replies);
         if (wantsVoice) {
           chatbotSpeakText(fallback, fallback);
         }
@@ -3060,15 +2665,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     }
 
     var domLinks = collectDomSiteLinks();
-    var profileLinks = extractProfileSiteLinks(LUKAS_PROFILE);
-    var knownPaths = new Set();
-    var allSiteLinks = [];
-    [].concat(profileLinks, domLinks).forEach(function(l) {
-      if (l && l.path && !knownPaths.has(l.path)) {
-        knownPaths.add(l.path);
-        allSiteLinks.push(l);
-      }
-    });
+    var allSiteLinks = domLinks;
 
     var explicitNav = hasExplicitUiActionIntent(text);
     var matchedLink = explicitNav ? findSiteLinkIntent(text, allSiteLinks) : null;
@@ -3095,67 +2692,28 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       : null;
     var effectiveQuery = (deictic && deictic.resolved) ? deictic.enrichedQuery : text;
 
-    var engine = chatbotGetLukasEngine();
-    engine.respond({
-      text: effectiveQuery,
-      now: new Date(),
-      availablePaths: availablePaths,
-      history: chatbotState.messages.slice(0, -1).filter(function(m) { return m && m.role === 'user'; }).map(function(m) { return m.content; }),
-    }).then(function(localResult) {
+    var jazyk = jazykDotazu(text, chatbotLanguage()) === 'en' ? 'en' : 'cs';
+    chatbotJazykOdpovedi = jazyk;
+    var historie = chatbotState.messages.slice(0, -1).filter(function(m) { return m && m.role === 'user'; }).map(function(m) { return m.content; });
+
+    // 1. živý web, 2. FrameMind Solution nad ním, 3. model jen tam, kde to web neříká přímo.
+    chatbotNactiWeb(jazyk).then(function(web) {
+      return zeptejSeWebu(effectiveQuery, web, { jazyk: jazyk, historie: historie });
+    }).then(function(jadro) {
       if (turnId !== chatbotTurn) return;
-      if (isReadyLocalAnswer(localResult)) {
-        var replyText = localResult.text;
-        var driftCheck = verifyAnswerAgainstLiveDom(replyText, { locale: chatbotLanguage() === 'en' ? 'en' : 'cs' });
-        if (driftCheck && driftCheck.status === 'drifted' && driftCheck.disclaimerText) {
-          replyText = replyText + ' ' + driftCheck.disclaimerText;
-          chatbotTrack('fact_drift_detected', driftCheck.kind || 'price');
-        }
-        var replyActions = chatbotLiveActions(text, localResult.actions || []);
-        var replySuggestions = localResult.suggestions && localResult.suggestions.length ? localResult.suggestions : undefined;
-
-        if (explicitNav && matchedLink && replyActions.length === 0) {
-          replyActions = [{ tool: 'navigate', args: { path: matchedLink.path, label: matchedLink.label } }];
-        }
-
-        chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, typeof replySuggestions !== 'undefined' ? replySuggestions : undefined, localResult && localResult.reason === 'known' ? localResult.decisionTrace : null);
+      var navigace = explicitNav && matchedLink ? [{ tool: 'navigate', args: { path: matchedLink.path, label: matchedLink.label } }] : [];
+      if (jadro.znama) {
+        var replyActions = jadro.akce.length ? chatbotLiveActions(text, jadro.akce) : navigace;
+        chatbotDeliverLocalResult(jadro.text, replyActions, modeAtSend, wantsVoice, speechRequestId, undefined, jadro.vysledek.decisionTrace, jadro.dukaz);
         return;
       }
-
-      if (explicitNav && matchedLink) {
-        var replyText = (chatbotLanguage() === 'en' || isForeignQuestion(localResult) ? 'Opening ' : 'Otevírám ') + matchedLink.label + '.';
-        var replyActions = [{ tool: 'navigate', args: { path: matchedLink.path, label: matchedLink.label } }];
-        chatbotDeliverLocalResult(replyText, replyActions, modeAtSend, wantsVoice, speechRequestId, typeof replySuggestions !== 'undefined' ? replySuggestions : undefined, localResult && localResult.reason === 'known' ? localResult.decisionTrace : null);
+      if (navigace.length) {
+        chatbotDeliverLocalResult((jazyk === 'en' ? 'Opening ' : 'Otevírám ') + matchedLink.label + '.', navigace, modeAtSend, wantsVoice, speechRequestId);
         return;
       }
-
-      // Cizí jazyk: české věty nepatří, odpoví model. Ověřená česká věta jádra zůstane jako záloha.
-      if (isForeignQuestion(localResult)) {
-        chatbotProceedWithRemoteStream(text, modeAtSend, wantsVoice, speechRequestId,
-          localResult.reason === 'known' ? localResult.text : '');
-        return;
-      }
-
-      // 100% lokální sémantická syntéza NLG s vícekolovým diskurzem (0 Kč, bez nutnosti externího cloudu či placených API)
-      var nlgGraph = chatbotGetLukasNlgGraph();
-      var turnResult = handleLukasConversationalTurn(text, nlgGraph, {
-        discourseContext: lukasDiscourseContext,
-      });
-      if (turnResult && turnResult.handled) {
-        chatbotDeliverLocalResult(turnResult.text, [], modeAtSend, wantsVoice, speechRequestId, turnResult.suggestions);
-        return;
-      }
-
-      chatbotProceedWithRemoteStream(text, modeAtSend, wantsVoice, speechRequestId);
+      chatbotProceedWithRemoteStream(text, modeAtSend, wantsVoice, speechRequestId, jadro.zaloha);
     }).catch(function() {
       if (turnId !== chatbotTurn) return;
-      var nlgGraph = chatbotGetLukasNlgGraph();
-      var turnResult = handleLukasConversationalTurn(text, nlgGraph, {
-        discourseContext: lukasDiscourseContext,
-      });
-      if (turnResult && turnResult.handled) {
-        chatbotDeliverLocalResult(turnResult.text, [], modeAtSend, wantsVoice, speechRequestId, turnResult.suggestions);
-        return;
-      }
       chatbotProceedWithRemoteStream(text, modeAtSend, wantsVoice, speechRequestId);
     });
   }
@@ -3209,10 +2767,15 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
   function chatbotOpenContactForm() {
     var form = chatbotFindContactForm();
     if (form) chatbotScrollToForm(form);
-    else window.location.href = 'mailto:lukas.drsticka@gmail.com';
+    else if (chatbotEmailLink()) window.location.href = chatbotEmailLink().href;
   }
 
-  function chatbotShowEmailFallback(fallbackData) {
+  // E-mail patří webu, ne kódu. Když ho stránka nemá, zůstane jen formulář.
+  function chatbotEmailLink() {
+    return document.querySelector('a[href^="mailto:"]:not([href*="?"])') || document.querySelector('a[href^="mailto:"]');
+  }
+
+  function chatbotShowEmailFallback() {
     var existing = document.getElementById('chatbot-email-fallback');
     if (existing) existing.remove();
 
@@ -3227,13 +2790,15 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     btn.style.cssText = 'padding:10px 16px;border-radius:8px;border:0;background:#6366f1;color:#fff;font-weight:600;cursor:pointer;align-self:flex-start;';
     btn.addEventListener('click', chatbotOpenContactForm);
 
-    var emailLink = document.createElement('a');
-    emailLink.href = 'mailto:' + (fallbackData && fallbackData.email ? fallbackData.email : 'lukas.drsticka@gmail.com');
-    emailLink.textContent = '✉ ' + (fallbackData && fallbackData.email ? fallbackData.email : 'lukas.drsticka@gmail.com');
-    emailLink.style.cssText = 'color:#6366f1;text-decoration:none;font-weight:500;';
-
     container.appendChild(btn);
-    container.appendChild(emailLink);
+    var source = chatbotEmailLink();
+    if (source) {
+      var emailLink = document.createElement('a');
+      emailLink.href = source.href.split('?')[0];
+      emailLink.textContent = '✉ ' + decodeURIComponent(emailLink.href.slice(7));
+      emailLink.style.cssText = 'color:#6366f1;text-decoration:none;font-weight:500;';
+      container.appendChild(emailLink);
+    }
 
     var host = chatbotDOM.heroMessages || chatbotDOM.messages;
     if (host) {
@@ -3264,7 +2829,6 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     actionDispatcher = new InPageActionDispatcher();
     chatbotSyncUndoBanner();
     lukasEngine = null;
-    lukasDiscourseContext.clear();
     chatbotState.sessionId = null;
     chatbotStorageRemove(window.sessionStorage, CHATBOT_SESSION_ID_KEY);
     chatbotState.messages = [];
@@ -3300,9 +2864,9 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
       if (chatbotDOM.messages) chatbotDOM.messages.innerHTML = '';
       chatbotShowWelcome();
       chatbotRenderWorkbench(chatbotDefaultWorkbench(chatbotState.mode));
-      chatbotRenderQuickReplies(chatbotDOM.heroQuickReplies, chatbotModeMeta(chatbotState.mode).replies);
-      chatbotRenderQuickReplies(chatbotDOM.quickReplies, chatbotModeMeta(chatbotState.mode).replies);
     }
+    chatbotRenderQuickReplies(chatbotDOM.heroQuickReplies, chatbotModeMeta(chatbotState.mode).replies);
+    chatbotRenderQuickReplies(chatbotDOM.quickReplies, chatbotModeMeta(chatbotState.mode).replies);
   }
 
   function chatbotShowWelcome() {

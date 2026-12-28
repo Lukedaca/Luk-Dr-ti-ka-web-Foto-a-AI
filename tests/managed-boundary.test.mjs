@@ -76,6 +76,8 @@ test('both TTS paths check activation, raw data and policy before speaking Czech
 
 test('strict mode prevents provider calls even with a complete provider profile', async t => {
   const upstream = configure(t);
+  // Čtení vlastního webu není odeslání dotazu: počítá se jen to, co jde poskytovateli.
+  const provider = () => upstream.mock.calls.filter(({arguments: [url]}) => new URL(url).origin !== origin);
   const {default:chat} = await import('../netlify/functions/chat.mjs');
   const question = {role:'user', content:'Jakou barvu má autobus na Mars?'};
   const active = async () => (await (await policy(new Request(origin))).json()).chatFallback.active;
@@ -87,14 +89,16 @@ test('strict mode prevents provider calls even with a complete provider profile'
   assert.ok((await reply.text()).length);
   assert.equal((await (await tour(post('tour', {lang:'cs'}))).json()).source,'fallback');
   assert.equal((await voiceConsent(post('voice-consent', {activated:true}))).status,403);
-  assert.equal(upstream.mock.callCount(),0);
+  assert.equal(provider().length,0);
   process.env.LUKAS_PROCESSING_MODE = 'managed';
   const sensitive = {role:'user',content:'Moje diagnóza je migréna.'};
   await (await chat(post('chat',{messages:[sensitive]}))).text();
-  assert.equal(upstream.mock.callCount(),0);
+  assert.equal(provider().length,0);
   await (await chat(post('chat',{messages:[{role:'user',content:'NEPOSILAT_HISTORII'},question]}))).text();
-  assert.ok(upstream.mock.callCount()>0);
-  for (const {arguments: [,init]} of upstream.mock.calls) assert.doesNotMatch(init.body, /NEPOSILAT_HISTORII/);
+  assert.ok(provider().length>0);
+  for (const {arguments: [,init]} of provider()) assert.doesNotMatch(init.body, /NEPOSILAT_HISTORII/);
+  // Vlastní web dostane jen obyčejné čtení stránky, nikdy text návštěvníka.
+  for (const {arguments: [url,init]} of upstream.mock.calls) if (new URL(url).origin === origin) assert.equal(init.body, undefined);
 });
 
 test('opt-in memory saves only fixed topics and confirms successful deletion', async t => {
