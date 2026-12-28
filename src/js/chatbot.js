@@ -72,7 +72,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
             var jazyk = jazykDotazu(dotaz.text, chatbotLanguage()) === 'en' ? 'en' : 'cs';
             return chatbotNactiWeb(jazyk).then(function(web) {
               return zeptejSeWebu(dotaz.text, web, { jazyk: jazyk }).then(function(o) {
-                return { reason: o.znama ? 'known' : 'unknown', intent: o.vysledek.intent, text: o.text || nevim(web, jazyk) };
+                return { reason: o.znama ? 'known' : 'unknown', intent: o.vysledek.intent, text: o.text || nevim(web, jazyk, dotaz.text) };
               });
             });
           }
@@ -2512,7 +2512,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
     var allowed = await chatbotCanAskProvider(text, signal);
     if (signal.aborted) return;
     if (!allowed) {
-      chatbotDeliverLocalResult(verifiedText || nevim(chatbotWeb, chatbotJazykOdpovedi), [], modeAtSend, wantsVoice, speechRequestId);
+      chatbotDeliverLocalResult(verifiedText || nevim(chatbotWeb, chatbotJazykOdpovedi, text), [], modeAtSend, wantsVoice, speechRequestId);
       return;
     }
     var streamSpeechStarted = false;
@@ -2597,7 +2597,7 @@ import { createAgentTracker, OWN_ANALYTICS_ENDPOINT } from '../lib/agent-analyti
         }
 
         console.warn('Chat stream unavailable');
-        var fallback = verifiedText || nevim(chatbotWeb, chatbotJazykOdpovedi);
+        var fallback = verifiedText || nevim(chatbotWeb, chatbotJazykOdpovedi, text);
         if (bubbles) bubbles.replace(fallback);
         chatbotState.messages.push({ role: 'assistant', content: fallback });
         chatbotRenderQuickReplies(chatbotDOM.heroQuickReplies, chatbotModeMeta(modeAtSend).replies);

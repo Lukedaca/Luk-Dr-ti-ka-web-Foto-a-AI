@@ -1051,7 +1051,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, or
 
   // Osobní či platební údaje ani vypnutý provider k modelu nesmí. Zůstane text webu, nebo přiznání.
   if (!apiKey || !canUseManagedChat() || !SafetyShield.isSafeForProvider(dotaz)) {
-    const text = jadro.zaloha || nevim(web, jazyk);
+    const text = jadro.zaloha || nevim(web, jazyk, dotaz);
     await writeResolvedText(writer, encoder, text, { mode, fastPath: true, provider: "local", model: "framemind-solution", actions: [] });
     return { fullText: text, actions: [] };
   }
@@ -1108,7 +1108,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, or
         await writeResolvedText(writer, encoder, providerFallback, { mode, fallback: true, model: "provider-fallback", provider_error: "empty_inquiry" });
         return { fullText: providerFallback, actions: [] };
       }
-      await writeFinalMessage(writer, encoder, jadro.zaloha || nevim(web, jazyk), { action: null, error: true, mode });
+      await writeFinalMessage(writer, encoder, jadro.zaloha || nevim(web, jazyk, dotaz), { action: null, error: true, mode });
       return { fullText: "", actions: [] };
     }
 
@@ -1148,7 +1148,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, or
       await writeResolvedText(writer, encoder, providerFallback, { mode, fallback: true, model: "provider-fallback" });
       return { fullText: providerFallback, actions: [] };
     }
-    await writeFinalMessage(writer, encoder, jadro.zaloha || nevim(web, jazyk), { action: null, error: true, mode });
+    await writeFinalMessage(writer, encoder, jadro.zaloha || nevim(web, jazyk, dotaz), { action: null, error: true, mode });
     return { fullText: "", actions: [] };
   }
 
@@ -1158,7 +1158,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, or
       await writeResolvedText(writer, encoder, providerFallback, { mode, fallback: true, model: "provider-fallback" });
       return { fullText: providerFallback, actions: [] };
     }
-    await writeFinalMessage(writer, encoder, jadro.zaloha || nevim(web, jazyk), { action: null, error: true, mode });
+    await writeFinalMessage(writer, encoder, jadro.zaloha || nevim(web, jazyk, dotaz), { action: null, error: true, mode });
     return { fullText: "", actions: [] };
   }
 
@@ -1257,7 +1257,7 @@ async function streamLLMResponse({ apiKey, mode, messages, memoryContext, ip, or
       await writeResolvedText(writer, encoder, providerFallback, { mode, fallback: true, model: "provider-fallback" });
       return { fullText: providerFallback, actions: [] };
     }
-    await writeFinalMessage(writer, encoder, jadro.zaloha || nevim(web, jazyk), { action: null, error: true, mode });
+    await writeFinalMessage(writer, encoder, jadro.zaloha || nevim(web, jazyk, dotaz), { action: null, error: true, mode });
     return { fullText: "", actions: [] };
   }
 

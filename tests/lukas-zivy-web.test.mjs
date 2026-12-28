@@ -8,6 +8,7 @@ import { validateSteps } from '../netlify/functions/tour.mjs';
 
 const soubor = (cesta) => readFileSync(new URL(cesta, import.meta.url), 'utf8');
 const origin = 'https://web.example';
+const uvod = soubor('../index.html');
 const precti = (html, jazyk = 'cs') => spojStranky([prectiStranku(html, `${origin}/`, { jazyk })]);
 const ptej = (dotaz, web, volby) => zeptejSeWebu(dotaz, web, volby);
 
@@ -63,6 +64,15 @@ test('co na webu není, jádro nepředstírá', async () => {
   }
 });
 
+test('jiný tvar slova nevadí a co web neříká přímo, agent přizná a ukáže nejbližší místo', async () => {
+  const web = precti(uvod);
+  for (const q of ['Fotíš sportovní akce?', 'Které zápasy Sigmy jsi fotil?', 'Jsi člověk?']) assert.equal((await ptej(q, web)).znama, true, q);
+  assert.match((await ptej('Portréty', web)).text, /Hledáte fotografa na portréty/, 'oddíl s tímhle nadpisem, ne úvod');
+  assert.match(nevim(web, 'cs', 'Fotíš i fotbal?'), /^Přímo to web neuvádí\. Nejblíž k tomu má: „Fotím/);
+  assert.match(nevim(web, 'cs', 'Kolik stojí focení?'), /^Cenu web neuvádí/);
+  assert.doesNotMatch(nevim(web, 'cs', 'Kdo vyhraje ligu?'), /Nejblíž/);
+});
+
 test('bez přečteného webu zůstane jen zdvořilost a přiznání', async () => {
   assert.equal((await ptej('Ahoj', null)).znama, true);
   assert.equal((await ptej('Kdo je Lukáš Drštička?', null)).znama, false);
@@ -70,8 +80,6 @@ test('bez přečteného webu zůstane jen zdvořilost a přiznání', async () =
   const nejde = ctenarWebu({ nacti: async () => { throw new Error('mimo provoz'); } });
   assert.equal(await nejde(origin), null);
 });
-
-const uvod = soubor('../index.html');
 
 test('skutečný úvod: odpověď je doslova text ze stránky, česky i anglicky', async () => {
   const cs = precti(uvod);
@@ -89,7 +97,8 @@ test('skutečný úvod: odpověď je doslova text ze stránky, česky i anglicky
 
 test('česky psaný dotaz zůstane český i na anglicky přepnuté stránce', () => {
   for (const q of ['Co je FrameMind?', 'Kolik stoji foceni?', 'Ukaž portréty']) assert.equal(jazykDotazu(q, 'en'), 'cs', q);
-  for (const q of ['What is FrameMind?', 'Contact', 'Who are you?', 'How much is a shoot?']) assert.equal(jazykDotazu(q, 'en'), 'en', q);
+  for (const q of ['What is FrameMind?', 'Contact', 'Who are you?', 'How much is a shoot?', 'Wie kann ich dich kontaktieren?']) assert.equal(jazykDotazu(q, 'en'), 'en', q);
+  for (const q of ['fotis zapasi', 'telefon', 'super', 'Fotíte svatby?', 'Môžeš mi nafotiť zápas?']) assert.equal(jazykDotazu(q), 'cs', q);
 });
 
 test('posun na stránce jen na výslovný pokyn a jen na sekci, která existuje', async () => {

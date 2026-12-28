@@ -27,14 +27,22 @@ export const LUKAS_PROFILE = createPersonalPortfolioProfile({
 });
 
 const slova = (t) => [...new Set(normalizeText(t).split(/[^a-z0-9]+/).filter((w) => w.length >= 2))];
-// „Fotíš“ v dotazu a „fotím“ na webu je totéž sloveso v jiné osobě.
-const sloveso = (w) => w.replace(/(?:ujes|uji|uju|uje|ujete|ujeme)$/, 'uj').replace(/([aei])(?:s|m|te|me)$/, '$1');
-const stejne = (a, b) => a === b || (a.length >= 4 && b.length >= 4 && (sameWord(a, b) || (sloveso(a).length >= 4 && sloveso(a) === sloveso(b))));
+// „Fotíš“ a „fotil“ v dotazu, „fotím“ na webu: totéž sloveso v jiném tvaru.
+const sloveso = (w) => w.replace(/(?:ujes|uji|uju|uje|ujete|ujeme)$/, 'uj').replace(/([aei])(?:s|m|te|me|l|la|li|lo)$/, '$1');
+/** Stejný začátek a jen krátké, jiné koncovky: „galerií“ a „galerie“, „akce“ a „akci“, „web“ a „webové“. */
+function stejnyZaklad(a, b) {
+  let p = 0;
+  while (p < a.length && a[p] === b[p]) p += 1;
+  const [x, y] = [a.length - p, b.length - p];
+  if (p >= 5) return x <= 3 && y <= 3;
+  return (p === 3 && a.length === 4 && b.length === 4 && /[aeiouy]$/.test(a) && /[aeiouy]$/.test(b)) || (p >= 3 && Math.min(x, y) === 0 && /^(?:[aeiouy]\w?|ove|ovy|ova|ech|ich|ami)?$/.test((x ? a : b).slice(p)));
+}
+const stejne = (a, b) => a === b || (Math.min(a.length, b.length) >= 3 && (stejnyZaklad(a, b) || (Math.min(a.length, b.length) >= 4 && (sameWord(a, b) || (sloveso(a).length >= 4 && sloveso(a) === sloveso(b))))));
 // Slova, která neříkají, na co se návštěvník ptá.
-const POMOCNA = new Set(slova(`ahoj aby ale ano bude budu by bych byl byla byt chci chtel co do ho ja jak jaka jake jaky jako je jeho jen jeste ji jim jsem jsi jsou jste k kde kdo kdy ke ktera ktere ktery
+const POMOCNA = new Set(slova(`ahoj aby ale ano bude budu by bych byl byla byt chci chtel co do ho ja jak jaka jake jaky jakou jakym jakych jako je jeho jen jeste ji jim jsem jsi jsou jste k kde kdo kdy ke ktera ktere ktery
   mam mas mate me mel mi mit mne muze muzes muzete muzu na nam ne nebo neco nejaka nejake nejaky od on pak po podle pro proc prosim rad rekni s se si sve ta tady tak taky te tedy ten tenhle ti to toho tom tu tvoje ty u uz v vam vas vase ve vsechno z za ze zda
-  sobe myslel myslela delas delate dela nabizis nabizite umis umite pouzivas pouzivate vs versus probiha funguje rozdil najdu najdes ukaz ukazte otevri otevrete zobraz prejdi vezmi vysvetli popis jde
-  a about all an and any are at be can could did do does for from give has have he hello her hi him his how i if in is it know like me my of on or our please show tell that the their them there these they this to us was we what when where which who why will with would you your offer use make open go there take`));
+  bys bychom sobe myslel myslela delas delate dela nabizis nabizite umis umite pouzivas pouzivate vs versus probiha funguje rozdil najdu najdes ukaz ukazte otevri otevrete zobraz prejdi vezmi vysvetli popis jde
+  a about all an and any are at be can could did do does for from give has have he hello her hi him his how i if in is it know like me my of on or our please show tell that the their them there these they this to us was we what when where which who why will with would you your offer use make open go there take see`));
 const predmet = (dotaz) => slova(dotaz).filter((w) => !POMOCNA.has(w));
 
 const CENA = /\b(kolik\s+(?:to\s+)?(?:stoji|zaplat\w*|chces|vyjde|by)|cen(?:a|u|y|ou)|cenik\w*|zaplat\w*|price\w*|pricing|cost\w*|how much|fee|fees)\b/;
@@ -48,9 +56,9 @@ const ZDVORILOSTI = [
   zdvorilost('greeting', ['Ahoj', 'Dobrý den', 'Čau', 'Zdravím', 'Dobré ráno', 'Dobrý večer', 'Ahoj Lukáši'], ['Hello', 'Hi', 'Good morning', 'Good evening'],
     V('Ahoj, jsem Lukáš AI, hybridní agent tohoto webu. Co hledáš?', 'Hi, I am Lukáš AI, the hybrid agent of this website. What are you looking for?')),
   zdvorilost('farewell', ['Na shledanou', 'Měj se', 'Mějte se hezky', 'Zatím ahoj', 'Čau zatím'], ['Goodbye', 'Bye', 'See you'], V('Měj se.', 'Goodbye.')),
-  zdvorilost('thanks', ['Děkuji', 'Díky', 'Díky moc', 'Děkuju', 'Super, díky'], ['Thank you', 'Thanks', 'Thanks a lot'], V('Rádo se stalo.', 'You are welcome.')),
+  zdvorilost('thanks', ['Děkuji', 'Díky', 'Díky moc', 'Děkuju', 'Super, díky', 'Super', 'Paráda'], ['Thank you', 'Thanks', 'Thanks a lot'], V('Rádo se stalo.', 'You are welcome.')),
   zdvorilost('how_are_you', ['Jak se máš?', 'Jak se daří?', 'Jak to jde?'], ['How are you?'], V('Díky za optání, funguju. Co tě na webu zajímá?', 'Thanks for asking, I am ready. What would you like to know?')),
-  zdvorilost('identity_ai', ['Kdo jsi?', 'Co jsi zač?', 'Jsi AI?', 'Jsi robot?', 'Představ se'], ['Who are you?', 'Are you an AI?', 'Are you a robot?'],
+  zdvorilost('identity_ai', ['Kdo jsi?', 'Co jsi zač?', 'Jsi AI?', 'Jsi robot?', 'Jsi člověk?', 'Jak se jmenuješ?', 'Představ se'], ['Who are you?', 'Are you an AI?', 'Are you a robot?', 'Are you human?', 'What is your name?'],
     V(LUKAS_PROFILE.disclosure, 'I am Lukáš AI, the hybrid AI agent of this website. I answer from what is on the website right now and show you the place on the page.'), 40),
   zdvorilost('capabilities', ['Co umíš?', 'S čím mi pomůžeš?', 'Jak tě ovládat?', 'Co tady zvládneš?', 'Co na webu najdu?'], ['What can you do?', 'How can you help me?', 'What will I find here?'],
     V('Odpovím z obsahu tohoto webu, ukážu ti na stránce konkrétní místo a připravím poptávku. Můžeš psát i mluvit.{{obsah}}', 'I answer from the content of this website, show you the exact place and prepare an inquiry. You can type or talk.{{obsah}}'), 35),
@@ -71,10 +79,10 @@ function mistoZPolozek(web, dotaz) {
   const chce = predmet(dotaz);
   const norm = normalizeText(dotaz);
   const skupina = polozky.find((p) => p.skupina)?.skupina || '';
-  const oSkupine = slova(skupina).some((s) => chce.some((w) => stejne(w, s)));
+  const oSkupine = chce.some((w) => /^(fotky|photos)$/.test(w) || slova(skupina).some((s) => stejne(w, s)));
   const hotovo = (vybrane, kolik = 0) => ({
     druh: 'polozky', nadpis: skupina, rodic: '', nad: '', jazyk: web.jazyk, kotva: vybrane[0].kotva, url: web.mista[0]?.url || '', cesta: vybrane.length === 1 ? vybrane[0].cesta : '',
-    klice: vybrane.flatMap((p) => slova(p.nazev)),
+    klice: vybrane.flatMap((p) => slova(p.nazev)), dotaz: oSkupine ? chce : [],
     radky: [`${skupina ? `${skupina}: ` : ''}${vybrane.map(polozkaText).join(', ')}${kolik ? ` +${kolik}` : ''}`], vycet: [], ukazky: [],
   });
   if (NEJNOVEJSI.test(norm)) {
@@ -141,24 +149,37 @@ export function vyberMisto(web, dotaz) {
   if (polozky) {
     // „Fotky ze zápasu Sigma – Sparta“: jméno galerie, skupina a obecná slova pro fotku stačí.
     const znama = `${polozky.klice.join(' ')} ${polozky.nadpis} foto fotka fotky fotografie fotogalerie galerie photo photos gallery galleries nejnovejsi posledni latest newest`;
-    const zadne = !NEJNOVEJSI.test(norm) && !chce.some((w) => kryje(w, polozky.klice.join(' '))) && !chce.some((w) => /^(foto)?galer|^galler/.test(w));
-    if (!zadne && chce.every((w) => kryje(w, znama))) return { misto: polozky, jiste: true };
+    const zadne = !NEJNOVEJSI.test(norm) && !chce.some((w) => kryje(w, polozky.klice.join(' '))) && !chce.some((w) => /^(foto)?galer|^galler|^photos$|^fotky$/.test(w));
+    if (!zadne && chce.every((w) => /^(fot|photo)/.test(w) || kryje(w, znama))) return { misto: polozky, jiste: true };
   }
   const definice = DEFINICE.test(norm);
-  const kandidati = [...texty, ...mistaZOdkazu(web)].map((m) => {
+  const mista = [...texty, ...mistaZOdkazu(web), ...(polozky ? [polozky] : [])].map((m) => {
     const telo = `${textMista(m)} ${m.ukazky.join(' ')}`;
-    const hlava = `${m.nadpis} ${m.nad}`;
+    return { m, telo, hlava: `${m.nadpis} ${m.nad}` };
+  });
+  const kandidati = mista.filter(({ m }) => m !== polozky).map(({ m, telo, hlava }) => {
     const seznam = m.prehled || !m.radky.length || m.druh === 'odkaz';
     if (!chce.every((w) => kryje(w, `${hlava} ${m.rodic} ${telo}`))) return null;
     if (oCene && !CASTKA.test(telo)) return null;
     if (definice && !chce.every((w) => kryje(w, m.nadpis)) && !(chce.length > 1 && normalizeText(telo).includes(chce.join(' ')))) return null;
     if (!seznam && !chce.some((w) => kryje(w, telo))) return null;
     const vHlave = chce.filter((w) => kryje(w, hlava)).length;
+    // Jediné slovo zapadlé v dlouhém textu ještě neznamená, že ten text je o něm.
+    if (chce.length === 1 && !vHlave && telo.length > 400) return null;
     const presne = chce.filter((w) => slova(telo).includes(w)).length;
     const vJedneVete = telo.split(/(?<=[.!?])\s+/).some((v) => chce.every((w) => kryje(w, v)));
-    return { m, primo: vHlave > 0 || vJedneVete, skore: vHlave * 2 + presne + (m.uroven === 1 ? 0.5 : 0) - textMista(m).length / 600 };
+    return { m, primo: vHlave > 0 || vJedneVete, skore: vHlave * 2 + presne + (chce.every((w) => kryje(w, m.nadpis)) ? 3 * Math.min(1, chce.length / slova(m.nadpis).length) : 0) + (m.uroven === 1 ? 0.5 : 0) - textMista(m).length / 600 };
   }).filter(Boolean).sort((a, b) => b.skore - a.skore);
-  return { misto: kandidati[0]?.m || null, jiste: Boolean(kandidati[0]?.primo) && (oCene || !CHCE_UDAJ.test(norm)) };
+  if (kandidati.length) return { misto: kandidati[0].m, jiste: kandidati[0].primo && (oCene || !CHCE_UDAJ.test(norm)) };
+
+  // Přímo to web neříká. Nejbližší místo = co nejvíc slov dotazu, vzácná slova váží víc než ta, která jsou všude.
+  const vaha = new Map(chce.map((w) => [w, Math.log(1 + mista.length / Math.max(1, mista.filter((x) => kryje(w, `${x.hlava} ${x.telo}`)).length))]));
+  const blizko = oCene || definice ? [] : mista.map(({ m, telo, hlava }) => {
+    const ma = chce.filter((w) => kryje(w, `${hlava} ${telo}`));
+    if (ma.length === 1 && telo.length > 400 && !kryje(ma[0], hlava)) return { m, podil: 0, skore: 0 };
+    return { m, podil: ma.length / chce.length, skore: ma.reduce((n, w) => n + vaha.get(w) * (kryje(w, hlava) ? 1.5 : 1), 0) - textMista(m).length / 900 };
+  }).filter((x) => x.podil >= 0.5 && /[a-z]{3}/.test(normalizeText(textMista(x.m).replace(/\S+@\S+/g, '')))).sort((a, b) => b.skore - a.skore);
+  return { misto: null, jiste: false, nejbliz: blizko[0]?.m || null };
 }
 
 /** Doslovný text webu. Věta v první osobě patří Lukášovi, proto je v uvozovkách, ne za agenta. */
@@ -192,7 +213,7 @@ export function createLukasEngine({ web = null, dotaz = '', jazyk = 'cs', now = 
       ...mista.map((m, i) => ({
         id: `misto-${i}`,
         examples: [m.nadpis, m.nad, m.rodic].filter((x) => x && x.length > 2),
-        keywords: [...new Set([...(m.klice || []), ...slova(m.nadpis), ...slova(m.nad), ...slova(m.rodic), ...slova(textMista(m)), ...slova(m.ukazky.join(' ')), ...predmet(dotaz).filter((w) => slova(`${m.nadpis} ${m.nad} ${m.rodic} ${textMista(m)}`).some((s) => stejne(w, s)))])].filter((w) => (m.klice?.includes(w) || !POMOCNA.has(w)) && w.length >= 2),
+        keywords: [...new Set([...(m.klice || []), ...(m.dotaz || []), ...slova(m.nadpis), ...slova(m.nad), ...slova(m.rodic), ...slova(textMista(m)), ...slova(m.ukazky.join(' ')), ...predmet(dotaz).filter((w) => slova(`${m.nadpis} ${m.nad} ${m.rodic} ${textMista(m)}`).some((s) => stejne(w, s)))])].filter((w) => (m.klice?.includes(w) || !POMOCNA.has(w)) && w.length >= 2),
         minScore: 10,
         priority: m.klice?.length ? 60 : 20,
       })),
@@ -219,13 +240,19 @@ export function createLukasEngine({ web = null, dotaz = '', jazyk = 'cs', now = 
 /** Jazyk dotazu, na který má web vlastní text. Jiný jazyk dostane model. */
 // Krátkou českou větu bez diakritiky („Co je FrameMind?“) jádro na anglické stránce samo nepozná.
 const CESKY = /\b(co|je|jak|jaky|jaka|jake|kdo|kde|kdy|kolik|proc|ktery|ktera|ktere|mas|mate|jsi|jste|umis|delas|delate|fotis|ukaz|otevri|chci|ahoj|dekuji|diky|prosim)\b/;
-export const jazykDotazu = (dotaz, jazykStranky = 'cs') => (CESKY.test(normalizeText(dotaz)) ? 'cs' : detectLanguage(dotaz, jazykStranky === 'en' ? 'en-US' : 'cs-CZ').lang);
+/** Web má češtinu a angličtinu. Slovák dostane českou odpověď, ostatní jazyky anglickou. */
+export const jazykDotazu = (dotaz, jazykStranky = 'cs') => (CESKY.test(normalizeText(dotaz)) || ['cs', 'sk'].includes(detectLanguage(dotaz, jazykStranky === 'en' ? 'en-US' : 'cs-CZ').lang) ? 'cs' : 'en');
 
 /** Upřímná odpověď, když to na webu není a model není k dispozici. Kontakt je z webu, ne z kódu. */
-export function nevim(web, jazyk = 'cs') {
+export function nevim(web, jazyk = 'cs', dotaz = '') {
+  const en = jazyk === 'en';
   const kontakt = web?.kontakty?.[0]?.hodnota;
-  if (jazyk === 'en') return `I did not find that on the website.${kontakt ? ` You can ask directly: ${kontakt}.` : ''}`;
-  return `Tohle jsem na webu nenašel.${kontakt ? ` Zeptej se přímo: ${kontakt}.` : ''}`;
+  const napis = kontakt ? (en ? ` You can ask directly: ${kontakt}.` : ` Zeptej se přímo: ${kontakt}.`) : '';
+  if (web && CENA.test(normalizeText(dotaz))) return (en ? 'The website does not state a price for that.' : 'Cenu web neuvádí.') + napis;
+  const nejbliz = web && dotaz ? vyberMisto(web, dotaz).nejbliz : null;
+  if (nejbliz) return `${en ? 'The website does not say that directly. The closest thing there:' : 'Přímo to web neuvádí. Nejblíž k tomu má:'} ${veta(odpovedMista(nejbliz, jazyk).replace(/^(?:Na webu stojí|The website says): /, ''))}${nejbliz.radky.join(' ').includes(kontakt) ? '' : napis}`.replace(/([“”])\./, '$1');
+  const casti = castiWebu(web).map((m) => m.nadpis).slice(0, 6);
+  return (en ? 'I did not find that on the website.' : 'Tohle jsem na webu nenašel.') + (casti.length ? ` ${en ? 'You will find here' : 'Najdeš tu'}: ${casti.join(', ')}.` : '') + napis;
 }
 
 /**
